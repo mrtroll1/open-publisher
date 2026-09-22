@@ -10,7 +10,7 @@ echo "pre-commit: checking $(echo "$STAGED" | wc -l | tr -d ' ') Python file(s).
 # 1. Syntax check — catches broken imports, typos, indentation errors
 COMPILE_FAILED=0
 for f in $STAGED; do
-    if ! python -m py_compile "$f" 2>&1; then
+    if ! python3 -m py_compile "$f" 2>&1; then
         COMPILE_FAILED=1
     fi
 done

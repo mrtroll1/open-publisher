@@ -421,3 +421,15 @@ class AirtableExpense(BaseModel):
     created_at: str = ""  # date string, set when uploading
 
 
+class AirtableRevenue(BaseModel):
+    """A row to be pushed to the Airtable revenue table."""
+    payed: str = ""  # date string ISO format (YYYY-MM-DD); month-end of the service month for RTB
+    amount_rub: float = 0.0
+    vat_rub: float = 0.0
+    contractor: str = ""
+    source: str = ""  # unit
+    entity: str = ""
+    group: str = ""
+    description: str = ""
+
+

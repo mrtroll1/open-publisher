@@ -36,6 +36,7 @@ from backend.brain.tools import (
     make_yandex_metrica_tool,
 )
 from backend.commands.bank.parse_statement import ParseBankStatement
+from backend.commands.bank.parse_tbank_statement import ParseTBankStatement
 from backend.commands.budget.compute import ComputeBudget
 from backend.commands.draft_support import TechSupportHandler
 from backend.commands.invoice.batch import GenerateBatchInvoices
@@ -109,6 +110,10 @@ def create_memory_service() -> MemoryService:
 
 def create_parse_bank_statement() -> ParseBankStatement:
     return ParseBankStatement(airtable_gw=AirtableGateway())
+
+
+def create_parse_tbank_statement() -> ParseTBankStatement:
+    return ParseTBankStatement(airtable_gw=AirtableGateway())
 
 
 def _try_add_gateway(  # noqa: PLR0913

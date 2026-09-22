@@ -40,6 +40,7 @@ __all__ = [
     "cmd_orphan_contractors",
     "cmd_send_global_invoices",
     "cmd_send_legium_links",
+    "cmd_upload_spletnik",
     "cmd_upload_to_airtable",
     "handle_admin_reply",
 ]
@@ -128,6 +129,25 @@ async def cmd_upload_to_airtable(message: types.Message, state: FSMContext) -> N
     result = await backend_client.interact(
         action="admin_upload_statement",
         payload={"file_b64": file_b64, "rate": args[1].strip()},
+        context={"user_id": message.from_user.id, "chat_id": message.chat.id, "is_admin": True},
+    )
+    await render(message, state, result)
+
+
+async def cmd_upload_spletnik(message: types.Message, state: FSMContext) -> None:
+    """Parse an attached T-Bank (Сплетник ИП) statement CSV and upload revenue + expenses to Airtable."""
+    if not message.document:
+        await message.answer(replies.admin.upload_spletnik_usage)
+        return
+
+    await send_typing(message.chat.id)
+
+    file = await bot.get_file(message.document.file_id)
+    file_bytes = await bot.download_file(file.file_path)
+
+    result = await backend_client.interact(
+        action="admin_upload_tbank_statement",
+        payload={"file_b64": base64.b64encode(file_bytes.read()).decode()},
         context={"user_id": message.from_user.id, "chat_id": message.chat.id, "is_admin": True},
     )
     await render(message, state, result)

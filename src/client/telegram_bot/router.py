@@ -44,6 +44,7 @@ from telegram_bot.handlers.admin_handlers import (
     cmd_remind_receipts,
     cmd_send_global_invoices,
     cmd_send_legium_links,
+    cmd_upload_spletnik,
     cmd_upload_to_airtable,
     handle_admin_reply,
 )
@@ -150,6 +151,7 @@ _ADMIN_COMMANDS: dict[str, Callable] = {
     "budget": cmd_budget,
     "invoices": cmd_invoices,
     "upload_to_airtable": cmd_upload_to_airtable,
+    "upload_spletnik": cmd_upload_spletnik,
     "extract_knowledge": cmd_extract_knowledge,
     "env_summarize": cmd_env_summarize,
     "chatid": cmd_chatid,

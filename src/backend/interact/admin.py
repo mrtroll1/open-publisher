@@ -6,6 +6,7 @@ import os
 import tempfile
 from decimal import Decimal
 
+from backend.commands.bank.parse_tbank_statement import NEEDS_REVIEW
 from backend.commands.invoice.generate import GenerateInvoice
 from backend.commands.invoice.prepare import prepare_existing_invoice
 from backend.config import ADMIN_TELEGRAM_TAG
@@ -42,7 +43,11 @@ from backend.models import (
     SideMessageTrackType,
 )
 from backend.models import ResponseDataType as DT
-from backend.wiring import create_generate_batch_invoices, create_parse_bank_statement
+from backend.wiring import (
+    create_generate_batch_invoices,
+    create_parse_bank_statement,
+    create_parse_tbank_statement,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +177,26 @@ class AdminHandlers:
         except ValueError:
             return self._upload_usage()
         return self._process_statement(base64.b64decode(file_b64), rate, ctx.get("progress"))
+
+    def upload_tbank_statement(self, payload: Payload, ctx: InteractContext) -> dict:
+        file_b64 = payload.get("file_b64")
+        if not file_b64:
+            return respond([msg("Прикрепите CSV-выписку ТБанка с подписью /upload_spletnik")])
+        progress = ctx.get("progress")
+        if progress:
+            progress.emit("parse_statement", "Обрабатываю выписку")
+        tmp_path = self._write_temp_csv(base64.b64decode(file_b64))
+        try:
+            revenues, expenses = create_parse_tbank_statement().execute(tmp_path, upload=True)
+        except Exception as e:
+            logger.exception("Airtable upload failed")
+            return respond([msg(f"Ошибка загрузки: {e}")])
+        finally:
+            os.unlink(tmp_path)
+        flagged = [r.description for r in revenues] + [e.comment for e in expenses]
+        review_count = sum(1 for text in flagged if text.startswith(NEEDS_REVIEW))
+        return respond([msg(data={"type": DT.UPLOAD_RESULT, "count": len(revenues) + len(expenses),
+                                  "review_count": review_count})])
 
     def remind_receipts(self, payload: Payload, _ctx: InteractContext) -> dict:
         month = self._parse_month_arg(payload.get("text", ""))

@@ -70,6 +70,7 @@ BUDGET_TEMPLATE_SHEET_ID = os.getenv(
 AIRTABLE_TOKEN = os.getenv("AIRTABLE_TOKEN", "")
 AIRTABLE_BASE_ID = os.getenv("AIRTABLE_BASE_ID", "")
 AIRTABLE_TABLE_NAME = os.getenv("AIRTABLE_TABLE_NAME", "expenses")
+AIRTABLE_REVENUE_TABLE_NAME = os.getenv("AIRTABLE_REVENUE_TABLE_NAME", "revenue")
 
 # --- Special Rules Sheet ---
 SPECIAL_RULES_SHEET_ID = os.getenv("SPECIAL_RULES_SHEET_ID")
@@ -168,6 +169,7 @@ OWNER_KEYWORDS: list[str] = _biz.get("owner_keywords", [])
 UNIT_PRIMARY: str = _biz.get("unit_primary", "")
 UNIT_SECONDARY: str = _biz.get("unit_secondary", "")
 DEFAULT_ENTITY: str = _biz.get("default_entity", "")
+TBANK_STATEMENT: dict = _biz.get("tbank_statement", {})
 
 # --- Tech config ---
 _TECH_CONFIG_PATH = _CONFIG / "tech_config.json"

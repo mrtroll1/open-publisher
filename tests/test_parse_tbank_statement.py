@@ -6,7 +6,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from backend.commands.bank.parse_tbank_statement import NEEDS_REVIEW, ParseTBankStatement, service_month
+from backend.commands.bank.parse_tbank_statement import (
+    NEEDS_REVIEW,
+    ParseTBankStatement,
+    service_month,
+)
+from backend.commands.bank.parse_tbank_statement import (
+    _revenue as parse_revenue_row,
+)
 
 _SAMPLE = Path(__file__).resolve().parent.parent / "docs" / "sample-data" / "tbank-spletnik-aug-2026.csv"
 
@@ -53,6 +60,20 @@ def test_non_rtb_income_stays_in_payment_month_and_flagged():
     assert rev.payed == "2026-08-10"
     assert rev.group == "specials"
     assert rev.description.startswith(NEEDS_REVIEW)
+
+
+def test_known_non_rtb_payer_is_not_flagged():
+    rev = parse_revenue_row({
+        "Тип операции (пополнение/списание)": "Кредит",
+        "Дата проведения": "10.09.2026",
+        "Сумма в валюте счёта": "300000,0",
+        "ИНН контрагента": "7743423859",
+        "Наименование контрагента": 'ООО "Чайка Метрополис"',
+        "Назначение платежа": "Оплата по счету № 7 от 01.09.2026",
+    })
+    assert rev.group == "specials"
+    assert rev.payed == "2026-09-10"
+    assert rev.description == "Оплата по счету № 7 от 01.09.2026"
 
 
 @pytest.mark.parametrize(("purpose", "paid_on", "expected"), [

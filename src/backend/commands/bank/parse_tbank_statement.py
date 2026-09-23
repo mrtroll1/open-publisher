@@ -91,7 +91,8 @@ def _revenue(row: dict[str, str]) -> AirtableRevenue:
     else:
         payed = paid_on
         group = "specials"
-        description = f"{NEEDS_REVIEW}: не RTB, проверь группу. {purpose}"
+        if row["ИНН контрагента"] not in TBANK_STATEMENT["other_income_inns"]:
+            description = f"{NEEDS_REVIEW}: плательщик незнакомый, проверь группу и месяц. {purpose}"
 
     return AirtableRevenue(
         payed=payed.isoformat(),

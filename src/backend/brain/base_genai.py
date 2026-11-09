@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from backend.brain.prompt_loader import load_template
-from backend.config import GEMINI_MODEL_FAST
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.config import CLAUDE_MODEL_FAST
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 
 
 class RecursionLimitError(Exception):
@@ -12,9 +12,9 @@ class RecursionLimitError(Exception):
 class BaseGenAI:
     MAX_DEPTH = 5
 
-    def __init__(self, gemini: GeminiGateway):
-        self._gemini = gemini
-        self._model = GEMINI_MODEL_FAST
+    def __init__(self, llm: ClaudeGateway):
+        self._llm = llm
+        self._model = CLAUDE_MODEL_FAST
 
     def run(self, input: str, context: dict, *, _depth: int = 0) -> dict:
         if _depth >= self.MAX_DEPTH:
@@ -32,7 +32,7 @@ class BaseGenAI:
         raise NotImplementedError
 
     def _call_ai(self, prompt: str) -> dict:
-        return self._gemini.call(prompt, self._model)
+        return self._llm.call(prompt, self._model)
 
     def _parse_response(self, raw: dict) -> dict:
         raise NotImplementedError

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from backend.brain.base_genai import BaseGenAI
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
 from backend.infrastructure.repositories.postgres import DbGateway
 
 
 class ClassifyTeaching(BaseGenAI):
 
-    def __init__(self, gemini: GeminiGateway, db: DbGateway, embed: EmbeddingGateway):
-        super().__init__(gemini)
+    def __init__(self, llm: ClaudeGateway, db: DbGateway, embed: EmbeddingGateway):
+        super().__init__(llm)
         self._db = db
         self._embed = embed
 

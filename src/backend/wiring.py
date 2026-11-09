@@ -63,12 +63,12 @@ from backend.config import (
     REPUBLIC_SSH_USER,
 )
 from backend.infrastructure.gateways.airtable_gateway import AirtableGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.cloudflare_gateway import CloudflareGateway
 from backend.infrastructure.gateways.docs_gateway import DocsGateway
 from backend.infrastructure.gateways.drive_gateway import DriveGateway
 from backend.infrastructure.gateways.email_gateway import EmailGateway
 from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
 from backend.infrastructure.gateways.query_gateway import LocalQueryGateway, QueryGateway
 from backend.infrastructure.gateways.redefine_gateway import RedefineGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
@@ -155,56 +155,56 @@ class BrainComponents:
     memory: MemoryService
     db: DbGateway
     retriever: KnowledgeRetriever
-    gemini: GeminiGateway
+    llm: ClaudeGateway
 
 
-def _create_infrastructure() -> tuple[DbGateway, GeminiGateway, EmbeddingGateway, KnowledgeRetriever, MemoryService]:
+def _create_infrastructure() -> tuple[DbGateway, ClaudeGateway, EmbeddingGateway, KnowledgeRetriever, MemoryService]:
     db = create_db()
-    gemini = GeminiGateway()
+    llm = ClaudeGateway()
     embed = EmbeddingGateway()
     retriever = KnowledgeRetriever(db=db, embed=embed)
     memory = MemoryService(db=db, embed=embed, retriever=retriever)
-    return db, gemini, embed, retriever, memory
+    return db, llm, embed, retriever, memory
 
 
-def _create_genai_instances(gemini, db, embed, retriever) -> dict:
+def _create_genai_instances(llm, db, embed, retriever) -> dict:
     return {
-        "classify_teaching": ClassifyTeaching(gemini, db, embed),
-        "tech_support": TechSupport(gemini, retriever, db),
-        "inbox_classify": ClassifyInbox(gemini, retriever),
-        "editorial_assess": AssessEditorial(gemini, retriever),
+        "classify_teaching": ClassifyTeaching(llm, db, embed),
+        "tech_support": TechSupport(llm, retriever, db),
+        "inbox_classify": ClassifyInbox(llm, retriever),
+        "editorial_assess": AssessEditorial(llm, retriever),
     }
 
 
-def _create_query_db_map(gemini, query_gateways, db) -> dict:
+def _create_query_db_map(llm, query_gateways, db) -> dict:
     query_db_map: dict = {}
     for name, gw in query_gateways.items():
         domain = name.removesuffix("_db")
-        query_db_map[name] = QueryDB(gemini, gw, db, schema_domain=f"{domain}_db")
+        query_db_map[name] = QueryDB(llm, gw, db, schema_domain=f"{domain}_db")
     own_db_gw = LocalQueryGateway(DATABASE_URL, name="agent")
     if own_db_gw.available:
-        query_db_map["agent_db"] = QueryDB(gemini, own_db_gw, db, schema_domain="agent_db")
+        query_db_map["agent_db"] = QueryDB(llm, own_db_gw, db, schema_domain="agent_db")
     return query_db_map
 
 
-def _register_tools(genai, memory, retriever, query_db_map, gemini, db) -> None:  # noqa: PLR0913
-    _register_core_tools(genai, memory, retriever, gemini, db)
+def _register_tools(genai, memory, retriever, query_db_map, llm, db) -> None:  # noqa: PLR0913
+    _register_core_tools(genai, memory, retriever, llm, db)
     _register_domain_tools(query_db_map)
     _register_optional_analytics()
 
 
-def _register_core_tools(genai, memory, retriever, gemini, db) -> None:
-    register_tool(make_teach_tool(genai["classify_teaching"], memory, gemini))
+def _register_core_tools(genai, memory, retriever, llm, db) -> None:
+    register_tool(make_teach_tool(genai["classify_teaching"], memory, llm))
     register_tool(make_search_tool(retriever))
-    register_tool(make_web_search_tool(gemini))
+    register_tool(make_web_search_tool(llm))
     register_tool(make_web_scrape_tool())
     register_tool(make_support_tool(genai["tech_support"]))
-    register_tool(make_user_tool(db, gemini))
+    register_tool(make_user_tool(db, llm))
     _set_retriever(retriever)
     register_tool(make_code_tool())
     register_tool(make_health_tool())
     register_tool(make_permissions_tool(db))
-    register_tool(make_goals_tool(db, gemini))
+    register_tool(make_goals_tool(db, llm))
     register_tool(make_contractors_tool())
 
 
@@ -227,13 +227,13 @@ def _register_optional_analytics() -> None:
         register_tool(make_cloudflare_tool(cf_gw))
 
 
-def _create_inbox_workflow(gemini, db, retriever, genai) -> InboxWorkflow:
+def _create_inbox_workflow(llm, db, retriever, genai) -> InboxWorkflow:
     republic = RepublicGateway()
     redefine = RedefineGateway()
     email_gw = EmailGateway()
     user_lookup = SupportUserLookup(republic_gw=republic, redefine_gw=redefine)
     tech_support_handler = TechSupportHandler(
-        gemini=gemini, user_lookup=user_lookup, db=db, retriever=retriever,
+        llm=llm, user_lookup=user_lookup, db=db, retriever=retriever,
     )
     return InboxWorkflow(
         tech_support=tech_support_handler, email_gw=email_gw, db=db,
@@ -243,20 +243,20 @@ def _create_inbox_workflow(gemini, db, retriever, genai) -> InboxWorkflow:
 
 def create_brain() -> BrainComponents:
     """Wire up Brain with all tools. Returns shared components."""
-    db, gemini, embed, retriever, memory = _create_infrastructure()
+    db, llm, embed, retriever, memory = _create_infrastructure()
     query_gateways = create_query_gateways()
-    genai = _create_genai_instances(gemini, db, embed, retriever)
-    query_db_map = _create_query_db_map(gemini, query_gateways, db)
-    _register_tools(genai, memory, retriever, query_db_map, gemini, db)
-    conv_handler = conversation_handler(gemini, db, retriever)
-    inbox_workflow = _create_inbox_workflow(gemini, db, retriever, genai)
+    genai = _create_genai_instances(llm, db, embed, retriever)
+    query_db_map = _create_query_db_map(llm, query_gateways, db)
+    _register_tools(genai, memory, retriever, query_db_map, llm, db)
+    conv_handler = conversation_handler(llm, db, retriever)
+    inbox_workflow = _create_inbox_workflow(llm, db, retriever, genai)
     authorizer = Authorizer(db)
-    router = Router(gemini)
+    router = Router(llm)
     return BrainComponents(
         brain=Brain(authorizer, router, conversation_fn=conv_handler),
         inbox=inbox_workflow,
         memory=memory,
         db=db,
         retriever=retriever,
-        gemini=gemini,
+        llm=llm,
     )

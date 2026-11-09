@@ -203,10 +203,10 @@ class FakeDb:
         self.permissions[(tool_name, environment)] = roles
 
 
-# ── Fake Gemini ──────────────────────────────────────────────────────
+# ── Fake LLM ──────────────────────────────────────────────────────
 
 
-class FakeGemini:
+class FakeLLM:
     """Returns pre-programmed responses. Queue responses with .enqueue()."""
 
     def __init__(self):
@@ -231,11 +231,18 @@ class FakeGemini:
             return text, tool_calls, MagicMock() if tool_calls else None
         return "default reply", None, None
 
-    def continue_with_tool_results(self, history, results, declarations, model="", extra_instruction=None):
+    def continue_with_tool_results(self, history, results, declarations, model="",  # noqa: PLR0913
+                                   extra_instruction=None, system_prompt=""):
         if self._tool_responses:
             text, tool_calls = self._tool_responses.pop(0)
             return text, tool_calls, MagicMock() if tool_calls else None
         return "continued reply", None, None
+
+    def user_message(self, text):
+        return {"role": "user", "content": text}
+
+    def tool_results_message(self, assistant_message, results):
+        return {"role": "user", "content": results}
 
 
 # ── Fake Retriever ───────────────────────────────────────────────────
@@ -290,8 +297,8 @@ def fake_db():
 
 
 @pytest.fixture
-def fake_gemini():
-    return FakeGemini()
+def fake_llm():
+    return FakeLLM()
 
 
 @pytest.fixture

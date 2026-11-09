@@ -7,8 +7,8 @@ import logging
 import time
 
 from backend.brain.prompt_loader import load_template
-from backend.config import GEMINI_MODEL_FAST
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.config import CLAUDE_MODEL_FAST
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
 from backend.models import CONTRACTOR_CLASS_BY_TYPE
@@ -18,14 +18,14 @@ logger = logging.getLogger(__name__)
 
 class RegistrationParser:
     def __init__(self):
-        self._gemini = GeminiGateway()
+        self._llm = ClaudeGateway()
         self._retriever = KnowledgeRetriever()
 
     def parse(self, text, contractor_type, collected=None, warnings=None):
         cls = CONTRACTOR_CLASS_BY_TYPE[contractor_type]
         context = self._build_context(collected, cls, warnings)
         prompt = self._build_prompt(cls.field_names_csv(), context, text)
-        result = self._gemini.call(prompt)
+        result = self._llm.call(prompt)
         if "parse_error" not in result:
             result["_validation_id"] = self._log_parse(text, contractor_type, result)
         return result
@@ -33,7 +33,7 @@ class RegistrationParser:
     def translate_name(self, name_en):
         prompt = load_template("contractor/translate-name.md", {"NAME": name_en})
         t0 = time.time()
-        result = self._gemini.call(prompt)
+        result = self._llm.call(prompt)
         latency_ms = int((time.time() - t0) * 1000)
         self._log_translation(prompt, result, latency_ms)
         return result.get("translated_name", "")
@@ -77,6 +77,6 @@ class RegistrationParser:
     def _log_translation(self, prompt, result, latency_ms):
         DbGateway().save_message(
             text=prompt, type="system",
-            metadata={"task": "TRANSLATE_NAME", "model": GEMINI_MODEL_FAST,
+            metadata={"task": "TRANSLATE_NAME", "model": CLAUDE_MODEL_FAST,
                       "result": json.dumps(result), "latency_ms": latency_ms},
         )

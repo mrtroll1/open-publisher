@@ -4,8 +4,8 @@ import logging
 
 from backend.brain.base_genai import BaseGenAI
 from backend.brain.prompt_loader import load_template
-from backend.config import GEMINI_MODEL_FAST, GEMINI_MODEL_SMART
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.config import CLAUDE_MODEL_FAST, CLAUDE_MODEL_SMART
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.memory.user_lookup import SupportUserLookup
 from backend.infrastructure.repositories.postgres import DbGateway
@@ -15,9 +15,9 @@ logger = logging.getLogger(__name__)
 
 class TechSupport(BaseGenAI):
 
-    def __init__(self, gemini: GeminiGateway, retriever: KnowledgeRetriever,
+    def __init__(self, llm: ClaudeGateway, retriever: KnowledgeRetriever,
                  db: DbGateway, user_lookup: SupportUserLookup | None = None):
-        super().__init__(gemini)
+        super().__init__(llm)
         self._retriever = retriever
         self._db = db
         self._user_lookup = user_lookup or SupportUserLookup()
@@ -36,7 +36,7 @@ class TechSupport(BaseGenAI):
     def _triage(self, input: str) -> dict:
         knowledge = self._retriever.retrieve_full_domain("support_triage")
         prompt = load_template("email/support-triage.md", {"KNOWLEDGE": knowledge, "EMAIL": input})
-        return self._gemini.call(prompt, GEMINI_MODEL_FAST)
+        return self._llm.call(prompt, CLAUDE_MODEL_FAST)
 
     def _fetch_user_data(self, triage: dict, fallback_email: str) -> str:
         needs = triage.get("needs", [])
@@ -53,7 +53,7 @@ class TechSupport(BaseGenAI):
         prompt = load_template("email/support-email.md", {
             "KNOWLEDGE": knowledge, "USER_DATA": combined_context, "EMAIL": input,
         })
-        return self._gemini.call(prompt, GEMINI_MODEL_SMART)
+        return self._llm.call(prompt, CLAUDE_MODEL_SMART)
 
     def _pick_template(self, _input: str, _context: dict) -> str:
         return "email/support-email.md"

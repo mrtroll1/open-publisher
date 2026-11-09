@@ -26,7 +26,7 @@ memory = _components.memory
 inbox = _components.inbox
 db = _components.db
 retriever = _components.retriever
-gemini = _components.gemini
+llm = _components.llm
 
 
 # --- SSE streaming helper ---
@@ -492,7 +492,7 @@ class EnvSummarizeRequest(BaseModel):
 @app.post("/env/summarize/stream")
 def env_summarize_stream(req: EnvSummarizeRequest):
     """SSE endpoint: process chat messages into knowledge entries."""
-    summarizer = EnvSummarize(gemini, memory, db, retriever)
+    summarizer = EnvSummarize(llm, memory, db, retriever)
     def work(emitter):
         return summarizer.execute(req.messages, req.environment, progress=emitter)
     return _sse_stream(work)
@@ -506,7 +506,7 @@ class ScrapeChannelRequest(BaseModel):
 @app.post("/scrape/channel")
 def scrape_channel(req: ScrapeChannelRequest) -> BrainResponse:
     """Process fetched channel messages into a daily digest."""
-    scraper = ScrapeChannels(gemini, memory, db, retriever)
+    scraper = ScrapeChannels(llm, memory, db, retriever)
     result = scraper.process_channel(req.messages, req.environment)
     return BrainResponse(result=result)
 

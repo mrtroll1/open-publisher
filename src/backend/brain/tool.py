@@ -1,7 +1,7 @@
 """Tool — unified abstraction for all callable operations.
 
-A Tool is both a /command handler and a Gemini function-calling target.
-Slash commands and Gemini tool calls both invoke Tool.execute().
+A Tool is both a /command handler and a LLM function-calling target.
+Slash commands and LLM tool calls both invoke Tool.execute().
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ class ToolContext:
 
 @dataclass
 class Tool:
-    """A callable operation, usable both as a /command and as a Gemini tool."""
+    """A callable operation, usable both as a /command and as a LLM tool."""
     name: str
     description: str
     parameters: dict  # JSON Schema for arguments

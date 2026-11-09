@@ -6,7 +6,7 @@ import logging
 from datetime import date, datetime
 
 from backend.brain.prompt_loader import load_template
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
@@ -26,9 +26,9 @@ def _format_messages(messages: list[dict]) -> str:
 
 
 class ScrapeChannels:
-    def __init__(self, gemini: GeminiGateway, memory: MemoryService, db: DbGateway,
+    def __init__(self, llm: ClaudeGateway, memory: MemoryService, db: DbGateway,
                  retriever: KnowledgeRetriever | None = None):
-        self._gemini = gemini
+        self._llm = llm
         self._memory = memory
         self._db = db
         self._retriever = retriever
@@ -58,7 +58,7 @@ class ScrapeChannels:
         })
 
         try:
-            result = self._gemini.call(prompt)
+            result = self._llm.call(prompt)
         except Exception:
             logger.exception("Failed to generate digest for %s", channel)
             return {"count": 0}

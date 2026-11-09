@@ -8,12 +8,12 @@ from backend.brain.tool import Tool, ToolContext
 logger = logging.getLogger(__name__)
 
 
-def _list(db, _gemini, args: dict) -> dict:
+def _list(db, _llm, args: dict) -> dict:
     goals = db.list_goals(status=args.get("status"))
     return {"goals": goals}
 
 
-def _create(db, _gemini, args: dict) -> dict:
+def _create(db, _llm, args: dict) -> dict:
     title = args.get("title")
     if not title:
         return {"error": "Нужно указать title"}
@@ -26,7 +26,7 @@ def _create(db, _gemini, args: dict) -> dict:
     return {"goal": goal, "confirmation": "Цель создана"}
 
 
-def _update(db, _gemini, args: dict) -> dict:
+def _update(db, _llm, args: dict) -> dict:
     update_fields = {}
     for key in ("title", "description", "status", "priority", "deadline"):
         if args.get(key) is not None:
@@ -45,7 +45,7 @@ def _update(db, _gemini, args: dict) -> dict:
     return {"updated": updated}
 
 
-def _plan(db, gemini, args: dict) -> dict:
+def _plan(db, llm, args: dict) -> dict:
     goal_id = args.get("goal_id")
     if not goal_id:
         return {"error": "Нужен goal_id"}
@@ -63,7 +63,7 @@ def _plan(db, gemini, args: dict) -> dict:
         "DEADLINE": str(goal.get("deadline") or "нет"),
         "EXISTING_TASKS": existing_text,
     })
-    result = gemini.call(prompt)
+    result = llm.call(prompt)
     created = []
     for t in result.get("tasks", []):
         dep_idx = t.get("depends_on_index")
@@ -79,7 +79,7 @@ def _plan(db, gemini, args: dict) -> dict:
     return {"tasks_created": created}
 
 
-def _progress(db, _gemini, args: dict) -> dict:
+def _progress(db, _llm, args: dict) -> dict:
     goal_id = args.get("goal_id")
     note = args.get("note")
     if not goal_id or not note:
@@ -88,7 +88,7 @@ def _progress(db, _gemini, args: dict) -> dict:
     return {"progress": entry, "confirmation": "Прогресс записан"}
 
 
-def _status(db, _gemini, args: dict) -> dict:
+def _status(db, _llm, args: dict) -> dict:
     goal_id = args.get("goal_id")
     if not goal_id:
         return {"error": "Нужен goal_id"}
@@ -100,13 +100,13 @@ def _status(db, _gemini, args: dict) -> dict:
     return {"goal": goal, "tasks": tasks, "recent_progress": progress}
 
 
-def _launch(db, gemini, args: dict) -> dict:
+def _launch(db, llm, args: dict) -> dict:
     """Create goal + decompose in one step."""
-    created = _create(db, gemini, args)
+    created = _create(db, llm, args)
     if "error" in created:
         return created
     goal_id = created["goal"]["id"]
-    planned = _plan(db, gemini, {"goal_id": goal_id})
+    planned = _plan(db, llm, {"goal_id": goal_id})
     if "error" in planned:
         return {"goal": created["goal"], "plan_error": planned["error"]}
     # Activate first task in chain
@@ -141,13 +141,13 @@ _ACTIONS = {
 }
 
 
-def make_goals_tool(db, gemini) -> Tool:
+def make_goals_tool(db, llm) -> Tool:
     def fn(args: dict, _ctx: ToolContext) -> dict:
         action = args.get("action", "list")
         handler = _ACTIONS.get(action)
         if not handler:
             return {"error": f"Unknown action: {action}"}
-        return handler(db, gemini, args)
+        return handler(db, llm, args)
 
     return Tool(
         name="goals",

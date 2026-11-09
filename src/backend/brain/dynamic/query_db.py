@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 
 from backend.brain.base_genai import BaseGenAI
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.query_gateway import LocalQueryGateway, QueryGateway
 from backend.infrastructure.repositories.postgres import DbGateway
 
@@ -16,9 +16,9 @@ class QueryDB(BaseGenAI):
     Schema knowledge is fetched from the knowledge DB (domain=infra).
     """
 
-    def __init__(self, gemini: GeminiGateway, gateway: QueryGateway | LocalQueryGateway,
+    def __init__(self, llm: ClaudeGateway, gateway: QueryGateway | LocalQueryGateway,
                  db: DbGateway, schema_domain: str = "databases"):
-        super().__init__(gemini)
+        super().__init__(llm)
         self._gateway = gateway
         self._db = db
         self._schema_domain = schema_domain

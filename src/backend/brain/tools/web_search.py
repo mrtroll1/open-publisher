@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from backend.brain.tool import Tool, ToolContext
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 
 
-def make_web_search_tool(gemini: GeminiGateway) -> Tool:
+def make_web_search_tool(llm: ClaudeGateway) -> Tool:
     def fn(args: dict, _ctx: ToolContext) -> dict:
         query = args.get("query", "")
-        result = gemini.search_web(query)
+        result = llm.search_web(query)
         return {"results": result}
 
     return Tool(

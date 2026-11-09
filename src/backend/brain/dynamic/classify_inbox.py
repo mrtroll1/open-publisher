@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from backend.brain.base_genai import BaseGenAI
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 
 
 class ClassifyInbox(BaseGenAI):
 
-    def __init__(self, gemini: GeminiGateway, retriever: KnowledgeRetriever):
-        super().__init__(gemini)
+    def __init__(self, llm: ClaudeGateway, retriever: KnowledgeRetriever):
+        super().__init__(llm)
         self._retriever = retriever
 
     def _pick_template(self, _input: str, _context: dict) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -13,6 +14,9 @@ from pathlib import Path
 from backend.config import REPOS_DIR
 
 logger = logging.getLogger(__name__)
+
+# The CLI runs on the subscription login (~/.claude); an API key in env would take precedence over it.
+_CLI_ENV = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
 
 _EXPLORE_USER_PREFIX = (
     "Ты отвечаешь редактору или обычному пользователю, который НЕ разбирается в коде. "
@@ -137,6 +141,7 @@ def _run_simple(full_prompt: str, resume_session_id: str | None) -> CodeResult:
             capture_output=True,
             text=True,
             cwd=REPOS_DIR,
+            env=_CLI_ENV,
             timeout=300,
             check=False,
         )
@@ -168,6 +173,7 @@ def _run_streaming(full_prompt: str, on_event: Callable[[str], None],
             stderr=subprocess.PIPE,
             text=True,
             cwd=REPOS_DIR,
+            env=_CLI_ENV,
         )
     except FileNotFoundError:
         return CodeResult(text="Claude Code CLI не найден. Убедитесь, что он установлен.")

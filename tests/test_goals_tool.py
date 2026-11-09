@@ -8,14 +8,14 @@ def _ctx():
     return ToolContext(env={"name": "main"}, user={"id": "u1", "role": "admin"})
 
 
-def test_list_empty(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_list_empty(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     result = tool.fn({"action": "list"}, _ctx())
     assert result == {"goals": []}
 
 
-def test_create_and_list(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_create_and_list(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     created = tool.fn({"action": "create", "title": "New goal", "priority": 2}, _ctx())
     assert "goal" in created
     assert created["goal"]["title"] == "New goal"
@@ -25,14 +25,14 @@ def test_create_and_list(fake_db, fake_gemini):
     assert listed["goals"][0]["id"] == created["goal"]["id"]
 
 
-def test_create_missing_title(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_create_missing_title(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     result = tool.fn({"action": "create"}, _ctx())
     assert "error" in result
 
 
-def test_update_goal(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_update_goal(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     created = tool.fn({"action": "create", "title": "G1"}, _ctx())
     goal_id = created["goal"]["id"]
 
@@ -40,8 +40,8 @@ def test_update_goal(fake_db, fake_gemini):
     assert updated["updated"]["status"] == "paused"
 
 
-def test_progress_action(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_progress_action(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     created = tool.fn({"action": "create", "title": "G1"}, _ctx())
     goal_id = created["goal"]["id"]
 
@@ -52,12 +52,12 @@ def test_progress_action(fake_db, fake_gemini):
     assert status["recent_progress"][0]["note"] == "Step done"
 
 
-def test_plan_action(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_plan_action(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     created = tool.fn({"action": "create", "title": "Big goal"}, _ctx())
     goal_id = created["goal"]["id"]
 
-    fake_gemini.enqueue({"tasks": [{"title": "T1", "assigned_to": "user"}]})
+    fake_llm.enqueue({"tasks": [{"title": "T1", "assigned_to": "user"}]})
 
     result = tool.fn({"action": "plan", "goal_id": goal_id}, _ctx())
     assert len(result["tasks_created"]) == 1
@@ -68,12 +68,12 @@ def test_plan_action(fake_db, fake_gemini):
     assert len(tasks) == 1
 
 
-def test_plan_creates_dependency_chain(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_plan_creates_dependency_chain(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     created = tool.fn({"action": "create", "title": "Pipeline goal"}, _ctx())
     goal_id = created["goal"]["id"]
 
-    fake_gemini.enqueue({"tasks": [
+    fake_llm.enqueue({"tasks": [
         {"title": "Research", "assigned_to": "agent", "depends_on_index": None},
         {"title": "Review", "assigned_to": "user", "depends_on_index": 0},
         {"title": "Execute", "assigned_to": "agent", "depends_on_index": 1},
@@ -87,9 +87,9 @@ def test_plan_creates_dependency_chain(fake_db, fake_gemini):
     assert tasks[2]["depends_on"] == tasks[1]["id"]
 
 
-def test_launch_creates_and_plans(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
-    fake_gemini.enqueue({"tasks": [
+def test_launch_creates_and_plans(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
+    fake_llm.enqueue({"tasks": [
         {"title": "T1", "assigned_to": "agent", "depends_on_index": None},
         {"title": "T2", "assigned_to": "user", "depends_on_index": 0},
     ]})
@@ -101,7 +101,7 @@ def test_launch_creates_and_plans(fake_db, fake_gemini):
     assert first_task["status"] == "in_progress"
 
 
-def test_launch_missing_title(fake_db, fake_gemini):
-    tool = make_goals_tool(fake_db, fake_gemini)
+def test_launch_missing_title(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
     result = tool.fn({"action": "launch"}, _ctx())
     assert "error" in result

@@ -1,12 +1,10 @@
-"""ReAct loop — Gemini function-calling with tool execution."""
+"""ReAct loop — LLM function-calling with tool execution."""
 
 from __future__ import annotations
 
 import logging
 import uuid
 from typing import Any
-
-from google.genai import types
 
 from backend.brain.authorizer import AuthContext
 from backend.brain.context import (
@@ -15,8 +13,8 @@ from backend.brain.context import (
     tool_declarations,
 )
 from backend.brain.tool import Tool
-from backend.config import GEMINI_MODEL_SMART
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.config import CLAUDE_MODEL_SMART
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
 
@@ -68,12 +66,12 @@ def _has_repeated_failures(failed_tools) -> bool:
 
 
 def conversation_handler(
-    gemini: GeminiGateway, db: DbGateway, retriever: KnowledgeRetriever,
+    llm: ClaudeGateway, db: DbGateway, retriever: KnowledgeRetriever,
 ) -> callable:
     """Create the conversation handler function used by Brain."""
 
     def handle(input: str, auth: AuthContext, **kwargs) -> dict:
-        ctx = _ConversationContext(gemini, db, retriever, input, auth, **kwargs)
+        ctx = _ConversationContext(llm, db, retriever, input, auth, **kwargs)
         auth.ctx.progress = ctx.progress
         ctx.load_history()
         ctx.load_knowledge()
@@ -100,8 +98,8 @@ def conversation_handler(
 class _ConversationContext:
     """Holds state for a single conversation turn."""
 
-    def __init__(self, gemini, db, retriever, input, auth, **kwargs):
-        self.gemini = gemini
+    def __init__(self, llm, db, retriever, input, auth, **kwargs):
+        self.llm = llm
         self.db = db
         self.retriever = retriever
         self.input = input
@@ -117,6 +115,7 @@ class _ConversationContext:
         self.user_context = ""
         self.knowledge = ""
         self.goals_summary = ""
+        self.system_prompt = ""
 
     def log(self, type: str, content: dict):
         self.db.log_run_step(self.run_id, self._step, type, content)
@@ -157,17 +156,18 @@ class _ConversationContext:
     def single_llm_call(self, system_prompt: str) -> dict:
         self._emit("llm", "Генерирую ответ")
         prompt = system_prompt + f"\n\n## Сообщение\n{self.input}\n\nВерни JSON: {{\"reply\": \"<ответ>\"}}"
-        result = self.gemini.call(prompt, GEMINI_MODEL_SMART)
+        result = self.llm.call(prompt, CLAUDE_MODEL_SMART)
         reply = result.get("reply") or result.get("raw_parsed") or "Не удалось сформировать ответ."
         return self._reply(reply)
 
     def react_loop(self, system_prompt: str, conv_tools: list[Tool]) -> dict:
+        self.system_prompt = system_prompt
         declarations = tool_declarations(conv_tools)
         tools_by_name = {t.name: t for t in conv_tools}
 
         self._emit("llm", "Думаю...")
-        text, tool_calls, resp_content = self.gemini.call_with_tools(
-            system_prompt, self.input, declarations, model=GEMINI_MODEL_SMART,
+        text, tool_calls, resp_content = self.llm.call_with_tools(
+            system_prompt, self.input, declarations, model=CLAUDE_MODEL_SMART,
         )
         turn_history = self._init_turn_history(resp_content)
         failed_tools: dict[str, int] = {}
@@ -191,7 +191,7 @@ class _ConversationContext:
         return self._reply(text or "Превышен лимит шагов.")
 
     def _init_turn_history(self, resp_content):
-        history = [types.Content(role="user", parts=[types.Part.from_text(text=self.input)])]
+        history = [self.llm.user_message(self.input)]
         if resp_content:
             history.append(resp_content)
         return history
@@ -204,17 +204,14 @@ class _ConversationContext:
             "Сформулируй финальный ответ на основе уже полученных данных. "
             "НЕ вызывай инструменты.]"
         ) if is_last_step else None
-        return self.gemini.continue_with_tool_results(
-            turn_history, results, declarations, model=GEMINI_MODEL_SMART,
-            extra_instruction=final_hint,
+        return self.llm.continue_with_tool_results(
+            turn_history, results, declarations, model=CLAUDE_MODEL_SMART,
+            extra_instruction=final_hint, system_prompt=self.system_prompt,
         )
 
     def _append_turn(self, turn_history, results, resp_content):
         if resp_content:
-            turn_history.append(types.Content(parts=[
-                types.Part.from_function_response(name=r["name"], response=r["result"])
-                for r in results
-            ]))
+            turn_history.append(self.llm.tool_results_message(turn_history[-1], results))
             turn_history.append(resp_content)
 
     def _log_repeated_failures(self, failed_tools):

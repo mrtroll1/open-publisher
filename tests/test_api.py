@@ -20,7 +20,7 @@ _fake_components.inbox = MagicMock()
 _fake_components.memory = MagicMock()
 _fake_components.db = MagicMock()
 _fake_components.retriever = MagicMock()
-_fake_components.gemini = MagicMock()
+_fake_components.llm = MagicMock()
 
 with patch("backend.wiring.create_brain", return_value=_fake_components):
     from backend.api import app

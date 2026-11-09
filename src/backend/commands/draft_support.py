@@ -8,8 +8,8 @@ import time
 import uuid
 
 from backend.brain.prompt_loader import load_template
-from backend.config import GEMINI_MODEL_FAST, GEMINI_MODEL_SMART
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.config import CLAUDE_MODEL_FAST, CLAUDE_MODEL_SMART
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.repo_gateway import RepoGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.memory.user_lookup import SupportUserLookup
@@ -23,11 +23,11 @@ logger = logging.getLogger(__name__)
 class TechSupportHandler:
     """Context gathering + LLM draft replies for tech support. No email sending."""
 
-    def __init__(self, gemini: GeminiGateway | None = None,
+    def __init__(self, llm: ClaudeGateway | None = None,
                  user_lookup: SupportUserLookup | None = None,
                  db: DbGateway | None = None,
                  retriever: KnowledgeRetriever | None = None):
-        self._gemini = gemini or GeminiGateway()
+        self._llm = llm or ClaudeGateway()
         self._user_lookup = user_lookup or SupportUserLookup()
         RepoGateway().ensure_repos()
         self._db = db or DbGateway()
@@ -80,7 +80,7 @@ class TechSupportHandler:
         prompt = load_template("email/support-email.md", {
             "KNOWLEDGE": knowledge, "USER_DATA": context, "EMAIL": email_text,
         })
-        return self._gemini.call(prompt, GEMINI_MODEL_SMART)
+        return self._llm.call(prompt, CLAUDE_MODEL_SMART)
 
     def save_outbound(self, _uid: str, draft: SupportDraft) -> None:
         inbound_id = getattr(draft, "_inbound_msg_id", None)
@@ -120,10 +120,10 @@ class TechSupportHandler:
             "KNOWLEDGE": triage_knowledge, "EMAIL": email_text,
         })
         t0 = time.time()
-        result = self._gemini.call(prompt, GEMINI_MODEL_FAST)
+        result = self._llm.call(prompt, CLAUDE_MODEL_FAST)
         self._db.save_message(
             text=prompt, environment="email", type="system",
-            metadata={"task": "SUPPORT_TRIAGE", "model": GEMINI_MODEL_FAST,
+            metadata={"task": "SUPPORT_TRIAGE", "model": CLAUDE_MODEL_FAST,
                       "result": json.dumps(result), "latency_ms": int((time.time() - t0) * 1000)},
         )
         return result

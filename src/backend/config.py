@@ -78,10 +78,11 @@ SPECIAL_RULES_SHEET_ID = os.getenv("SPECIAL_RULES_SHEET_ID")
 # --- Republic API ---
 REPUBLIC_API_URL = os.environ.get("REPUBLIC_API_URL", "")
 
-# --- Gemini ---
+# --- LLM (Claude) + embeddings (Gemini) ---
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+CLAUDE_MODEL_FAST = os.getenv("CLAUDE_MODEL_FAST", "")
+CLAUDE_MODEL_SMART = os.getenv("CLAUDE_MODEL_SMART", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL_FAST = os.getenv("GEMINI_MODEL_FAST", "")
-GEMINI_MODEL_SMART = os.getenv("GEMINI_MODEL_SMART", "")
 
 # --- Database ---
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent_dev_pass@db:5432/republic_agent")
@@ -130,7 +131,6 @@ EUR_RUB_CELL = os.getenv("EUR_RUB_CELL", "")
 
 # --- Repos ---
 REPOS_DIR = os.getenv("REPOS_DIR", "/opt/repos")
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 
 # Dynamic: every REPO_* env var becomes a clone target (REPO_FOO_BAR=url -> "foo-bar": url)
 REPO_URLS: dict[str, str] = {}

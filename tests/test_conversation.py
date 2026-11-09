@@ -1,9 +1,5 @@
 """Conversation controller — ReAct loop exit conditions."""
 
-import sys
-from unittest.mock import MagicMock
-
-import pytest
 from conftest import FakeDb, FakeRetriever, make_tool
 
 from backend.brain.authorizer import AuthContext
@@ -11,26 +7,9 @@ from backend.brain.react import conversation_handler
 from backend.brain.tool import ToolContext
 
 
-@pytest.fixture(autouse=True)
-def _mock_genai_types():
-    """Stub google.genai.types so the inline import inside the ReAct loop works."""
-    mock_types = MagicMock()
-    # Content / Part constructors just need to be callable and return something
-    mock_types.Content.return_value = MagicMock()
-    mock_types.Part.from_text.return_value = MagicMock()
-    mock_types.Part.from_function_response.return_value = MagicMock()
-    sys.modules.setdefault("google", MagicMock())
-    sys.modules.setdefault("google.genai", MagicMock())
-    sys.modules["google.genai.types"] = mock_types
-    # Also patch the attribute so `from google.genai import types` resolves
-    sys.modules["google.genai"].types = mock_types
-    yield
-    # Don't clean up — other tests may also need it, and it's harmless
-
-
-def _make_handler(gemini, db=None, retriever=None):
+def _make_handler(llm, db=None, retriever=None):
     return conversation_handler(
-        gemini=gemini,
+        llm=llm,
         db=db or FakeDb(),
         retriever=retriever or FakeRetriever(),
     )
@@ -47,22 +26,22 @@ def _make_auth(tools=None):
 # ── No tools: single LLM call ───────────────────────────────────────
 
 
-def test_no_tools_single_call(fake_gemini):
-    fake_gemini.enqueue({"reply": "just a chat reply"})
-    handle = _make_handler(fake_gemini)
+def test_no_tools_single_call(fake_llm):
+    fake_llm.enqueue({"reply": "just a chat reply"})
+    handle = _make_handler(fake_llm)
 
     result = handle("hello", _make_auth(tools=[]))
 
     assert result["reply"] == "just a chat reply"
 
 
-# ── Gemini replies immediately (no tool calls) ──────────────────────
+# ── LLM replies immediately (no tool calls) ──────────────────────
 
 
-def test_immediate_text_reply(fake_gemini):
-    fake_gemini.enqueue_tool_response("here's your answer", None)
+def test_immediate_text_reply(fake_llm):
+    fake_llm.enqueue_tool_response("here's your answer", None)
     tool = make_tool("search", conversational=True)
-    handle = _make_handler(fake_gemini)
+    handle = _make_handler(fake_llm)
 
     result = handle("what is X?", _make_auth(tools=[tool]))
 
@@ -72,13 +51,13 @@ def test_immediate_text_reply(fake_gemini):
 # ── One tool call then text ──────────────────────────────────────────
 
 
-def test_one_tool_call_then_reply(fake_gemini):
-    fake_gemini.enqueue_tool_response(None, [{"name": "search", "args": {"input": "X"}}])
-    fake_gemini.enqueue_tool_response("found it: X is Y", None)
+def test_one_tool_call_then_reply(fake_llm):
+    fake_llm.enqueue_tool_response(None, [{"name": "search", "args": {"input": "X"}}])
+    fake_llm.enqueue_tool_response("found it: X is Y", None)
 
     tool = make_tool("search", conversational=True,
                      fn=lambda args, ctx: {"results": "X is Y"})
-    handle = _make_handler(fake_gemini)
+    handle = _make_handler(fake_llm)
 
     result = handle("what is X?", _make_auth(tools=[tool]))
 
@@ -88,14 +67,14 @@ def test_one_tool_call_then_reply(fake_gemini):
 # ── Repeated tool failure breaks loop ────────────────────────────────
 
 
-def test_repeated_failure_breaks_loop(fake_gemini):
+def test_repeated_failure_breaks_loop(fake_llm):
     # Two rounds of the same tool failing
-    fake_gemini.enqueue_tool_response(None, [{"name": "bad_tool", "args": {}}])
-    fake_gemini.enqueue_tool_response(None, [{"name": "bad_tool", "args": {}}])
+    fake_llm.enqueue_tool_response(None, [{"name": "bad_tool", "args": {}}])
+    fake_llm.enqueue_tool_response(None, [{"name": "bad_tool", "args": {}}])
 
     tool = make_tool("bad_tool", conversational=True,
                      fn=lambda args, ctx: {"error": "always fails"})
-    handle = _make_handler(fake_gemini)
+    handle = _make_handler(fake_llm)
 
     result = handle("do something", _make_auth(tools=[tool]))
 
@@ -105,14 +84,14 @@ def test_repeated_failure_breaks_loop(fake_gemini):
 # ── Max steps reached ────────────────────────────────────────────────
 
 
-def test_max_steps_returns_limit_message(fake_gemini):
+def test_max_steps_returns_limit_message(fake_llm):
     from backend.brain.react import MAX_TOOL_STEPS
     for _ in range(MAX_TOOL_STEPS + 1):
-        fake_gemini.enqueue_tool_response(None, [{"name": "looper", "args": {}}])
+        fake_llm.enqueue_tool_response(None, [{"name": "looper", "args": {}}])
 
     tool = make_tool("looper", conversational=True,
                      fn=lambda args, ctx: {"ok": True})
-    handle = _make_handler(fake_gemini)
+    handle = _make_handler(fake_llm)
 
     result = handle("loop forever", _make_auth(tools=[tool]))
 
@@ -122,12 +101,12 @@ def test_max_steps_returns_limit_message(fake_gemini):
 # ── Unknown tool in call ─────────────────────────────────────────────
 
 
-def test_unknown_tool_call_handled(fake_gemini):
-    fake_gemini.enqueue_tool_response(None, [{"name": "ghost", "args": {}}])
-    fake_gemini.enqueue_tool_response("ok I'll answer without tools", None)
+def test_unknown_tool_call_handled(fake_llm):
+    fake_llm.enqueue_tool_response(None, [{"name": "ghost", "args": {}}])
+    fake_llm.enqueue_tool_response("ok I'll answer without tools", None)
 
     tool = make_tool("real_tool", conversational=True)
-    handle = _make_handler(fake_gemini)
+    handle = _make_handler(fake_llm)
 
     result = handle("call ghost", _make_auth(tools=[tool]))
 

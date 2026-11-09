@@ -100,7 +100,7 @@ def build_system_prompt(env: dict, user_context: str, knowledge: str,
 
 
 def tool_declarations(tools: list[Tool]) -> list[dict]:
-    """Convert Tool list to Gemini function declarations."""
+    """Convert Tool list to Claude tool definitions."""
     return [
         {"name": t.name, "description": t.description, "parameters": t.parameters}
         for t in tools

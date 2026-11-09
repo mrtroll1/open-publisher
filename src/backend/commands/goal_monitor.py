@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from backend.brain.prompt_loader import load_template
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.repositories.postgres import DbGateway
 
 if TYPE_CHECKING:
@@ -17,10 +17,10 @@ logger = logging.getLogger(__name__)
 
 
 class GoalMonitor:
-    def __init__(self, db: DbGateway, gemini: GeminiGateway,
+    def __init__(self, db: DbGateway, llm: ClaudeGateway,
                  agent_executor: AgentTaskExecutor | None = None):
         self._db = db
-        self._gemini = gemini
+        self._llm = llm
         self._executor = agent_executor
 
     def run(self) -> dict:
@@ -54,7 +54,7 @@ class GoalMonitor:
                     "SIBLING_TASKS": sibling_lines or "(нет)",
                     "CURRENT_DATE": datetime.utcnow().strftime("%Y-%m-%d"),
                 })
-                result = self._gemini.call(prompt)
+                result = self._llm.call(prompt)
                 if result.get("triggered"):
                     self._db.update_task(task["id"], status="in_progress")
                     if task.get("goal_id"):

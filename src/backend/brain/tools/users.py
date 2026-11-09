@@ -9,11 +9,11 @@ from backend.infrastructure.repositories.postgres import DbGateway
 logger = logging.getLogger(__name__)
 
 
-def make_user_tool(db: DbGateway, gemini) -> Tool:  # noqa: C901
+def make_user_tool(db: DbGateway, llm) -> Tool:  # noqa: C901
     def _extract(text: str) -> dict:
         prompt = load_template("users/extract-user.md", {"TEXT": text})
         try:
-            return gemini.call(prompt)
+            return llm.call(prompt)
         except Exception:
             logger.warning("User extraction failed")
             return {}

@@ -8,10 +8,10 @@ from backend.models import ContractorType
 class TestParse:
     @patch("backend.commands.contractor.registration.DbGateway")
     @patch("backend.commands.contractor.registration.KnowledgeRetriever")
-    @patch("backend.commands.contractor.registration.GeminiGateway")
-    def test_returns_parsed_fields(self, mock_gemini_cls, mock_retriever_cls, mock_db_cls):
-        mock_gemini = mock_gemini_cls.return_value
-        mock_gemini.call.return_value = {"name": "Иванов Иван", "inn": "123456789012"}
+    @patch("backend.commands.contractor.registration.ClaudeGateway")
+    def test_returns_parsed_fields(self, mock_llm_cls, mock_retriever_cls, mock_db_cls):
+        mock_llm = mock_llm_cls.return_value
+        mock_llm.call.return_value = {"name": "Иванов Иван", "inn": "123456789012"}
         mock_retriever = mock_retriever_cls.return_value
         mock_retriever.get_domain_context.return_value = ""
         mock_retriever.retrieve_full_domain.return_value = ""
@@ -27,9 +27,9 @@ class TestParse:
 
     @patch("backend.commands.contractor.registration.DbGateway")
     @patch("backend.commands.contractor.registration.KnowledgeRetriever")
-    @patch("backend.commands.contractor.registration.GeminiGateway")
-    def test_parse_error_returned_as_is(self, mock_gemini_cls, mock_retriever_cls, _db):
-        mock_gemini_cls.return_value.call.return_value = {"parse_error": "bad input"}
+    @patch("backend.commands.contractor.registration.ClaudeGateway")
+    def test_parse_error_returned_as_is(self, mock_llm_cls, mock_retriever_cls, _db):
+        mock_llm_cls.return_value.call.return_value = {"parse_error": "bad input"}
         mock_retriever_cls.return_value.get_domain_context.return_value = ""
         mock_retriever_cls.return_value.retrieve_full_domain.return_value = ""
 
@@ -43,9 +43,9 @@ class TestParse:
 class TestTranslateName:
     @patch("backend.commands.contractor.registration.DbGateway")
     @patch("backend.commands.contractor.registration.KnowledgeRetriever")
-    @patch("backend.commands.contractor.registration.GeminiGateway")
-    def test_returns_translated_name(self, mock_gemini_cls, _retriever, _db):
-        mock_gemini_cls.return_value.call.return_value = {"translated_name": "Джон Доу"}
+    @patch("backend.commands.contractor.registration.ClaudeGateway")
+    def test_returns_translated_name(self, mock_llm_cls, _retriever, _db):
+        mock_llm_cls.return_value.call.return_value = {"translated_name": "Джон Доу"}
 
         from backend.commands.contractor.registration import RegistrationParser
         result = RegistrationParser().translate_name("John Doe")
@@ -54,9 +54,9 @@ class TestTranslateName:
 
     @patch("backend.commands.contractor.registration.DbGateway")
     @patch("backend.commands.contractor.registration.KnowledgeRetriever")
-    @patch("backend.commands.contractor.registration.GeminiGateway")
-    def test_returns_empty_on_missing_key(self, mock_gemini_cls, _retriever, _db):
-        mock_gemini_cls.return_value.call.return_value = {}
+    @patch("backend.commands.contractor.registration.ClaudeGateway")
+    def test_returns_empty_on_missing_key(self, mock_llm_cls, _retriever, _db):
+        mock_llm_cls.return_value.call.return_value = {}
 
         from backend.commands.contractor.registration import RegistrationParser
         result = RegistrationParser().translate_name("Unknown")

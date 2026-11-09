@@ -1,14 +1,14 @@
 """Router — does it classify NL to the right tool (or conversation)?"""
 
-from conftest import FakeGemini, make_tool
+from conftest import FakeLLM, make_tool
 
 from backend.brain.router import Router
 
 
-def _make_router(gemini_response: dict):
-    gemini = FakeGemini()
-    gemini.enqueue(gemini_response)
-    return Router(gemini)
+def _make_router(llm_response: dict):
+    llm = FakeLLM()
+    llm.enqueue(llm_response)
+    return Router(llm)
 
 
 # ── Classification ──────────────────────────────────────────────────
@@ -51,14 +51,14 @@ def test_non_routable_tools_filtered_out():
 
     result = router.route("generate invoice", [routable, non_routable])
 
-    # Even though Gemini said "invoice", it was filtered out
+    # Even though LLM said "invoice", it was filtered out
     assert result is None
 
 
-def test_empty_tools_returns_none_without_calling_gemini():
-    gemini = FakeGemini()
-    # Don't enqueue anything — if Gemini is called, it'll return a default
-    router = Router(gemini)
+def test_empty_tools_returns_none_without_calling_llm():
+    llm = FakeLLM()
+    # Don't enqueue anything — if the LLM is called, it'll return a default
+    router = Router(llm)
 
     result = router.route("hello", [])
 
@@ -67,8 +67,8 @@ def test_empty_tools_returns_none_without_calling_gemini():
 
 def test_all_non_routable_returns_none():
     non_routable = make_tool("db", nl_routable=False)
-    gemini = FakeGemini()
-    router = Router(gemini)
+    llm = FakeLLM()
+    router = Router(llm)
 
     result = router.route("query the database", [non_routable])
 

@@ -8,7 +8,7 @@ from backend.brain.tool import Tool, ToolContext
 logger = logging.getLogger(__name__)
 
 
-def make_teach_tool(classify_teaching, memory, gemini) -> Tool:
+def make_teach_tool(classify_teaching, memory, llm) -> Tool:
     def _classify(content: str, args: dict) -> dict:
         domain = args.get("domain")
         tier = args.get("tier", "specific")
@@ -18,7 +18,7 @@ def make_teach_tool(classify_teaching, memory, gemini) -> Tool:
 
     def fn(args: dict, _ctx: ToolContext) -> dict:
         text = args.get("text", "")
-        extracted = _extract_knowledge(gemini, text, args.get("context", ""))
+        extracted = _extract_knowledge(llm, text, args.get("context", ""))
         content = extracted.get("content", text)
         classified = _classify(content, args)
         domain = classified["domain"]
@@ -31,13 +31,13 @@ def make_teach_tool(classify_teaching, memory, gemini) -> Tool:
             "visibility": visibility,
         }
 
-    def _extract_knowledge(gemini_gw, message: str, context: str) -> dict:
+    def _extract_knowledge(llm_gw, message: str, context: str) -> dict:
         prompt = load_template("knowledge/extract-teaching.md", {
             "CONTEXT": context or "(нет контекста)",
             "MESSAGE": message,
         })
         try:
-            return gemini_gw.call(prompt)
+            return llm_gw.call(prompt)
         except Exception:
             logger.warning("Knowledge extraction failed, storing raw text")
             return {"title": "", "content": message}

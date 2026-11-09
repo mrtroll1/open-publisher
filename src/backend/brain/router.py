@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from backend.brain.base_genai import BaseGenAI
 from backend.brain.tool import Tool
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 
 
 class Router(BaseGenAI):
-    def __init__(self, gemini: GeminiGateway):
-        super().__init__(gemini)
+    def __init__(self, llm: ClaudeGateway):
+        super().__init__(llm)
 
     def route(self, input: str, tools: list[Tool], *, reply_context: str = "") -> Tool | None:
         """Classify NL input to a tool, or None for conversation mode."""

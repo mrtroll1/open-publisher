@@ -6,7 +6,7 @@ import logging
 from datetime import datetime
 
 from backend.brain.prompt_loader import load_template
-from backend.infrastructure.gateways.gemini_gateway import GeminiGateway
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
@@ -31,9 +31,9 @@ def _format_messages(messages: list[dict]) -> str:
 
 
 class EnvSummarize:
-    def __init__(self, gemini: GeminiGateway, memory: MemoryService, db: DbGateway,
+    def __init__(self, llm: ClaudeGateway, memory: MemoryService, db: DbGateway,
                  retriever: KnowledgeRetriever | None = None):
-        self._gemini = gemini
+        self._llm = llm
         self._memory = memory
         self._db = db
         self._retriever = retriever
@@ -98,7 +98,7 @@ class EnvSummarize:
             "MESSAGES": formatted,
         })
         try:
-            result = self._gemini.call(prompt)
+            result = self._llm.call(prompt)
             return result.get("entries", [])
         except Exception:
             logger.exception("Failed to extract knowledge from chat chunk")

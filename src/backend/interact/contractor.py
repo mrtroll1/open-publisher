@@ -474,8 +474,9 @@ class ContractorHandlers:
         cls = CONTRACTOR_CLASS_BY_TYPE[ctype]
         _, missing = ContractorFactory().check_complete(collected, cls.required_fields())
         warnings = validate_contractor_fields(collected, ctype)
-        if llm_comment:
+        if llm_comment and not fsm_data.get("llm_comment_shown"):
             warnings.append(llm_comment)
+            fsm_data = {**fsm_data, "llm_comment_shown": True}
         if missing or warnings:
             return self._registration_progress(cls, collected, missing, warnings, fsm_data)
         return self._complete_registration(collected, ctype, cls, raw_text, ctx)

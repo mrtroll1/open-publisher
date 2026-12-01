@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 from backend.interact import handle
+from backend.interact.contractor import ContractorHandlers
 from backend.interact.helpers import InteractContext
 from backend.models import ContractorType, Currency, Invoice, InvoiceStatus, RoleCode, SamozanyatyContractor
 
@@ -285,6 +286,44 @@ def test_data_input_missing_fields_shows_progress(mock_types, mock_factory_cls, 
     result = handle("data_input", {"text": "Тест"}, ctx)
 
     assert result["messages"][0]["data"]["type"].value == "registration_progress"
+
+
+def _setup_complete_registration(mock_types, mock_factory_cls, mock_parser_cls):
+    mock_parser_cls.return_value.parse.return_value = {"name_en": "GEORGII SHERSHNEV",
+                                                       "comment": "Имя не совпадает"}
+    mock_cls = MagicMock()
+    mock_cls.all_field_labels.return_value = {"name_en": "Name"}
+    mock_types.__getitem__ = lambda _self, _key: mock_cls
+    mock_factory_cls.return_value.check_complete.return_value = (True, {})
+
+
+@patch("backend.interact.contractor.validate_contractor_fields", return_value=[])
+@patch("backend.interact.contractor.RegistrationParser")
+@patch("backend.interact.contractor.ContractorFactory")
+@patch("backend.interact.contractor.CONTRACTOR_CLASS_BY_TYPE")
+def test_data_input_llm_comment_blocks_first_time(mock_types, mock_factory_cls, mock_parser_cls, _validate):
+    _setup_complete_registration(mock_types, mock_factory_cls, mock_parser_cls)
+
+    ctx = {"user_id": 1, "fsm_data": {"contractor_type": "global", "collected_data": {}}}
+    result = handle("data_input", {"text": "GEORGII SHERSHNEV"}, ctx)
+
+    assert result["messages"][0]["data"]["warnings"] == ["Имя не совпадает"]
+    assert result["fsm_data"]["llm_comment_shown"] is True
+
+
+@patch("backend.interact.contractor.validate_contractor_fields", return_value=[])
+@patch("backend.interact.contractor.RegistrationParser")
+@patch("backend.interact.contractor.ContractorFactory")
+@patch("backend.interact.contractor.CONTRACTOR_CLASS_BY_TYPE")
+def test_data_input_llm_comment_does_not_block_twice(mock_types, mock_factory_cls, mock_parser_cls, _validate):
+    _setup_complete_registration(mock_types, mock_factory_cls, mock_parser_cls)
+    fsm = {"contractor_type": "global", "collected_data": {}, "llm_comment_shown": True}
+
+    with patch.object(ContractorHandlers, "_complete_registration", return_value={"done": True}) as complete:
+        result = handle("data_input", {"text": "всё верно"}, {"user_id": 1, "fsm_data": fsm})
+
+    assert result["done"] is True
+    complete.assert_called_once()
 
 
 # ── Sign doc ─────────────────────────────────────────────────────────

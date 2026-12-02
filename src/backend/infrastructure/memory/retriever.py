@@ -4,9 +4,12 @@ import time
 
 from backend.config import SUBSCRIPTION_SERVICE_URL
 from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
+from backend.infrastructure.memory.prices import subscription_prices
 from backend.infrastructure.repositories.postgres import DbGateway
 
 logger = logging.getLogger(__name__)
+
+_PRICES = "{{SUBSCRIPTION_PRICES}}"
 
 
 def _format_entries(entries: list[dict]) -> str:
@@ -18,33 +21,39 @@ def _format_entries(entries: list[dict]) -> str:
             parts.append(f"## {title}\n{content}")
         else:
             parts.append(content)
-    result = "\n\n".join(parts)
-    return result.replace("{{SUBSCRIPTION_SERVICE_URL}}", SUBSCRIPTION_SERVICE_URL)
+    return "\n\n".join(parts)
 
 
 class KnowledgeRetriever:
 
-    def __init__(self, db: DbGateway | None = None, embed: EmbeddingGateway | None = None):
+    def __init__(self, db: DbGateway | None = None, embed: EmbeddingGateway | None = None,
+                 redefine=None):
         self._db = db or DbGateway()
         self._embed = embed or EmbeddingGateway()
+        self._redefine = redefine  # read gateway to the Redefine DB: live prices
 
-    format = staticmethod(_format_entries)
+    def format(self, entries: list[dict]) -> str:
+        """Entries as prompt text, with live values in place of placeholders."""
+        text = _format_entries(entries).replace("{{SUBSCRIPTION_SERVICE_URL}}", SUBSCRIPTION_SERVICE_URL)
+        if _PRICES in text:
+            text = text.replace(_PRICES, subscription_prices(self._redefine))
+        return text
 
     def get_core(self) -> str:
         entries = self._db.get_knowledge_by_tier("core")
-        return _format_entries(entries)
+        return self.format(entries)
 
     def get_context(self, *, role: str = "admin", user_id: str | None = None,
                     environment: str | None = None) -> str:
         """Core (always public) + meta entries visible to caller."""
         core = self._db.get_knowledge_by_tier("core")
         meta = self._db.get_visible_meta(role=role, user_id=user_id, environment=environment)
-        return _format_entries(core + meta)
+        return self.format(core + meta)
 
     def get_domain_context(self, domain: str) -> str:
         """Core (global) + meta (domain-wide) knowledge. For internal pipelines."""
         entries = self._db.get_domain_context(domain)
-        return _format_entries(entries)
+        return self.format(entries)
 
     def search(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
                environment: str | None = None, domain: str | None = None,
@@ -57,11 +66,11 @@ class KnowledgeRetriever:
         return [e for e in entries if e["similarity"] >= min_similarity]
 
     def retrieve(self, query: str, **filters) -> str:
-        return _format_entries(self.search(query, **filters))
+        return self.format(self.search(query, **filters))
 
     def retrieve_full_domain(self, domain: str) -> str:
         entries = self._db.get_knowledge_by_domain(domain)
-        return _format_entries(entries)
+        return self.format(entries)
 
     def store(self, text: str, domain: str, source: str, *,  # noqa: PLR0913
               tier: str = "specific",
@@ -97,8 +106,9 @@ class KnowledgeRetriever:
         return self.store(text, domain, "admin_teach", user_id=user_id, visibility="user")
 
     def store_teaching(self, text: str, domain: str = "general", tier: str = "specific",
-                       visibility: str = "public") -> str:
-        return self.store(text, domain, "admin_teach", tier=tier, visibility=visibility)
+                       visibility: str = "public", expires_at=None) -> str:
+        return self.store(text, domain, "admin_teach", tier=tier, visibility=visibility,
+                          expires_at=expires_at)
 
     def embed_missing(self) -> int:
         """Embed entries a migration wrote or rewrote (embedding IS NULL). Returns how many are left."""
@@ -136,5 +146,5 @@ class KnowledgeRetriever:
         parts = []
         if user.get("name"):
             parts.append(f"## {user['name']}")
-        parts.append(_format_entries(entries))
+        parts.append(self.format(entries))
         return "\n\n".join(parts)

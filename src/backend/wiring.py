@@ -186,11 +186,11 @@ class BrainComponents:
     llm: ClaudeGateway
 
 
-def _create_infrastructure() -> tuple[DbGateway, ClaudeGateway, EmbeddingGateway, KnowledgeRetriever, MemoryService]:
+def _create_infrastructure(redefine_gw) -> tuple[DbGateway, ClaudeGateway, EmbeddingGateway, KnowledgeRetriever, MemoryService]:
     db = create_db()
     llm = ClaudeGateway()
     embed = EmbeddingGateway()
-    retriever = KnowledgeRetriever(db=db, embed=embed)
+    retriever = KnowledgeRetriever(db=db, embed=embed, redefine=redefine_gw)
     memory = MemoryService(db=db, embed=embed, retriever=retriever)
     return db, llm, embed, retriever, memory
 
@@ -268,9 +268,9 @@ def _create_inbox_workflow(llm, db, retriever, genai, query_gateways) -> InboxWo
 
 def create_brain() -> BrainComponents:
     """Wire up Brain with all tools. Returns shared components."""
-    db, llm, embed, retriever, memory = _create_infrastructure()
-    retriever.embed_missing_in_background()
     query_gateways = create_query_gateways()
+    db, llm, embed, retriever, memory = _create_infrastructure(query_gateways.get("redefine_db"))
+    retriever.embed_missing_in_background()
     genai = _create_genai_instances(llm, db, embed, retriever)
     query_db_map = _create_query_db_map(llm, query_gateways, db)
     _register_tools(genai, memory, retriever, query_db_map, llm, db)

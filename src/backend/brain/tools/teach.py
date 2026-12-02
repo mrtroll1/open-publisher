@@ -24,7 +24,8 @@ def make_teach_tool(classify_teaching, memory, llm) -> Tool:
         domain = classified["domain"]
         tier = classified.get("tier", "specific")
         visibility = classified.get("visibility", "public")
-        entry_id = memory.teach(content, domain, tier, visibility=visibility)
+        entry_id = memory.teach(content, domain, tier, visibility=visibility,
+                                expires_at=classified.get("expires_at"))
         return {
             "confirmation": "Запомнил!",
             "entry_id": entry_id, "domain": domain, "tier": tier,

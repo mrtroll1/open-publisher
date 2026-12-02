@@ -27,7 +27,7 @@
 
 ## Как устроен доступ
 
-Republic (republicmag.io) — сайт со статьями. Redefine (redefine.media) — биллинг: там покупают подписку и там же она хранится.
+Republic (republicmag.io) — сайт со статьями. Redefine (redefine.media) — биллинг: подписка хранится там, а оформляет и управляет ею читатель на republicmag.io (старые ссылки redefine.media перенаправляют туда же).
 Аккаунты разные: Republic `users.id` — целое число, Redefine `"user".id` — uuid. Связь: `users.redefine_user_id` в Republic.
 
 Читатель видит статьи, если Republic считает его подписчиком:
@@ -44,8 +44,8 @@ Redefine считает подписчиком того, у кого выпол�
 
 ## Способы оплаты
 
-- **Карта на redefine.media** (EUR через Stripe, старые рублёвые автопродления через CloudPayments). Строки в `subscription`, `payment_transaction`, `payment_method`.
-- **Tribute** — рублёвая оплата через платный Telegram-канал. Читатель платит в Telegram, Tribute шлёт вебхук, появляется `tribute_subscription` с `telegram_user_id` и `user_id = NULL`. Чтобы доступ заработал, читатель должен открыть redefine.media/tribute и нажать «Войти через Telegram»: тогда проставляются `"user".telegram_id`, `tribute_subscription.user_id`, `linked_at`. В `subscription` и `payment_transaction` Tribute не пишет ничего. Плательщик доплачивает комиссию Tribute сверху, поэтому сумма в банке больше цены. Отмена автопродления и возвраты — только в самом Tribute (бот @tribute в Telegram).
+- **Карта** (EUR через Stripe, старые рублёвые автопродления через CloudPayments). Строки в `subscription`, `payment_transaction`, `payment_method`.
+- **Tribute** — рублёвая оплата через платный Telegram-канал. Читатель платит в Telegram, Tribute шлёт вебхук, появляется `tribute_subscription` с `telegram_user_id` и `user_id = NULL`. Чтобы доступ заработал, читатель должен открыть republicmag.io/subscription/rub и нажать «Войти через Telegram»: тогда проставляются `"user".telegram_id`, `tribute_subscription.user_id`, `linked_at`. В `subscription` и `payment_transaction` Tribute не пишет ничего. Плательщик доплачивает комиссию Tribute сверху, поэтому сумма в банке больше цены. Отмена автопродления и возвраты — только в самом Tribute (бот @tribute в Telegram).
 - **Apple (iOS-приложение)** — `apple_iap_subscription` плюс строка в `subscription` с `source = 'apple_iap'`. Отмена и возврат — только через Apple.
 - **Промокод** — `subscription.is_promo = true`, транзакция с нулевой суммой.
 
@@ -70,12 +70,12 @@ Redefine считает подписчиком того, у кого выпол�
 
 ## Типовые поломки и что с ними делать
 
-1. **«Оплатил через Tribute / Telegram, доступа нет».** Ищи `tribute_subscription` по Telegram (id или @username), а если их нет в письме — по сумме и дате в `tribute_payment`. Если `user_id` пуст — подписка не привязана. Чинится так: `UPDATE tribute_subscription SET user_id = '<uuid>', linked_at = now(), updated_at = now() WHERE id = '<id>' AND user_id IS NULL`, `UPDATE tribute_payment SET user_id = '<uuid>' WHERE telegram_user_id = <tg> AND user_id IS NULL` и `UPDATE "user" SET telegram_id = '<tg>', updated_at = now() WHERE id = '<uuid>' AND telegram_id IS NULL`. Привязывай, только если уверен, что Telegram и аккаунт принадлежат одному человеку (он сам назвал оба, совпали сумма и дата). Иначе — попроси в ответе Telegram-username или объясни, как привязать самому на redefine.media/tribute.
+1. **«Оплатил через Tribute / Telegram, доступа нет».** Ищи `tribute_subscription` по Telegram (id или @username), а если их нет в письме — по сумме и дате в `tribute_payment`. Если `user_id` пуст — подписка не привязана. Чинится так: `UPDATE tribute_subscription SET user_id = '<uuid>', linked_at = now(), updated_at = now() WHERE id = '<id>' AND user_id IS NULL`, `UPDATE tribute_payment SET user_id = '<uuid>' WHERE telegram_user_id = <tg> AND user_id IS NULL` и `UPDATE "user" SET telegram_id = '<tg>', updated_at = now() WHERE id = '<uuid>' AND telegram_id IS NULL`. Привязывай, только если уверен, что Telegram и аккаунт принадлежат одному человеку (он сам назвал оба, совпали сумма и дата). Иначе — попроси в ответе Telegram-username или объясни, как привязать самому на republicmag.io/subscription/rub.
 2. **Подписка активна в Redefine, а Republic не пускает.** Сравни зеркало в `users` с состоянием в Redefine. Нет `redefine_user_id` — `UPDATE users SET redefine_user_id = '<uuid>' WHERE id = <id> AND redefine_user_id IS NULL`, затем подтолкни зеркало: `UPDATE subscription SET updated_at = now() WHERE id = '<id>'` (или то же для `tribute_subscription`). `redefine_user_id` указывает на другой аккаунт Redefine (без подписки) — та же правка с явным старым значением в WHERE. Зеркало устарело при верной связке — достаточно подтолкнуть через `updated_at`.
 3. **Два аккаунта Redefine** (подписка на одной почте, читатель входит под другой; часто один создан через Telegram или Google). Найди оба через find_reader по всем адресам из письма. Решение — привязать Republic-аккаунт читателя к тому Redefine-аккаунту, где подписка, либо объяснить, под какой почтой входить.
 4. **Деньги списались, подписка неактивна.** Смотри `payment_transaction`: FAILED — платёж отклонён, банк вернёт блокировку сам; COMPLETED при неактивной подписке — чини подписку: `UPDATE subscription SET status = 'ACTIVE', end_date = '<дата>', updated_at = now() WHERE id = '<id>'`. Платежа нет вообще — вероятно, оплата была через Tribute или с другого аккаунта.
 5. **Продлить или восстановить доступ** (компенсация, ошибка продления): `UPDATE subscription SET end_date = '<дата>', status = 'ACTIVE', updated_at = now() WHERE id = '<id>'`; для Tribute — `expires_at` в `tribute_subscription` (ежесуточная сверка с каналом может вернуть EXPIRED, если человек вышел из канала).
-6. **Отключить автопродление по просьбе читателя:** `UPDATE subscription SET auto_renewal = false, cancelled_at = now(), updated_at = now() WHERE id = '<id>'` — доступ остаётся до `end_date`. Самому читателю это доступно на redefine.media/subscription. Для Tribute и Apple из базы отключить нельзя.
+6. **Отключить автопродление по просьбе читателя:** `UPDATE subscription SET auto_renewal = false, cancelled_at = now(), updated_at = now() WHERE id = '<id>'` — доступ остаётся до `end_date`. Самому читателю это доступно на republicmag.io/profile#subscription. Для Tribute и Apple из базы отключить нельзя.
 7. **Возврат денег.** Из базы не делается: это операция в Stripe, CloudPayments, Tribute или Apple. В находках укажи платёж (дата, сумма, валюта, способ), чтобы Лука оформил возврат вручную; читателю возврат не обещай.
 8. **Удалить аккаунт, отписать от рассылки, счёт для бухгалтерии** — из базы не делай; опиши в находках, что просят, и напиши читателю честный ответ.
 

@@ -7,6 +7,8 @@ from conftest import FakeDb, make_tool
 from test_conversation import _make_auth, _make_handler
 
 from backend.brain.dynamic.classify_teaching import ClassifyTeaching
+from backend.brain.tools.teach import make_teach_tool
+from backend.infrastructure.memory.prices import subscription_prices
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres.knowledge_repo import KnowledgeRepo, clean_domain
 
@@ -244,3 +246,107 @@ def test_clean_domain():
     assert clean_domain("redefine_db") == "redefine_db"
     assert clean_domain("media, media_ethics") == "general"
     assert clean_domain("Новый домен") == "general"
+
+
+# ── Live prices ──────────────────────────────────────────────────────
+
+
+class FakeRedefine:
+    def __init__(self, rows=None, error=None):
+        self.rows, self.error, self.queries = rows or [], error, []
+
+    def execute(self, sql, params=()):
+        self.queries.append(sql)
+        if self.error:
+            raise self.error
+        return self.rows
+
+
+ACTIVE_PRICES = [
+    {"type": "YEAR", "currency": "RUB", "value": "25000.00"},
+    {"type": "MONTH", "currency": "EUR", "value": "20.00"},
+    {"type": "MONTH", "currency": "RUB", "value": "2500.00"},
+    {"type": "WEEK", "currency": "EUR", "value": "10.00"},
+    {"type": "YEAR", "currency": "EUR", "value": "150.00"},
+]
+
+
+def test_prices_are_read_from_active_redefine_prices():
+    redefine = FakeRedefine(ACTIVE_PRICES)
+
+    assert subscription_prices(redefine) == (
+        "- неделя: 10 €\n"
+        "- месяц: 20 € или 2625 ₽ (2500 ₽ + 5% НДС)\n"
+        "- год: 150 € или 26250 ₽ (25000 ₽ + 5% НДС)"
+    )
+    assert "status = 'ACTIVE'" in redefine.queries[0]
+
+
+def test_prices_are_never_guessed_without_redefine():
+    assert "не называй" in subscription_prices(None)
+    assert "не называй" in subscription_prices(FakeRedefine(error=RuntimeError("tunnel down")))
+
+
+def test_price_placeholder_in_knowledge_is_filled_with_live_prices():
+    db = MagicMock()
+    db.get_knowledge_by_domain.return_value = [
+        {"title": "", "content": "Цены на подписку:\n{{SUBSCRIPTION_PRICES}}"},
+    ]
+    retriever = KnowledgeRetriever(db=db, embed=FakeEmbed(), redefine=FakeRedefine(ACTIVE_PRICES))
+
+    text = retriever.retrieve_full_domain("tech_support")
+
+    assert "- месяц: 20 € или 2625 ₽" in text
+    assert "{{" not in text
+
+
+def test_knowledge_without_price_placeholder_does_not_query_redefine():
+    db = MagicMock()
+    db.get_knowledge_by_tier.return_value = [{"title": "", "content": "Republic — медиа"}]
+    redefine = FakeRedefine(ACTIVE_PRICES)
+
+    KnowledgeRetriever(db=db, embed=FakeEmbed(), redefine=redefine).get_core()
+
+    assert redefine.queries == []
+
+
+# ── Temporary knowledge ──────────────────────────────────────────────
+
+
+def test_announcement_is_stored_with_expiry(fake_llm):
+    classifier, _ = _classifier(fake_llm)
+    fake_llm.enqueue({"content": "Скоро выйдет приложение"})  # extract
+    fake_llm.enqueue({"domain": "internal_releases", "tier": "specific",
+                      "visibility": "role:editor", "expires_at": "2027-01-03"})
+    memory = MagicMock()
+    memory.teach.return_value = "id-1"
+    teach = make_teach_tool(classifier, memory, fake_llm)
+
+    teach.fn({"text": "запомни: скоро выйдет приложение"}, MagicMock())
+
+    memory.teach.assert_called_once_with(
+        "Скоро выйдет приложение", "internal_releases", "specific",
+        visibility="role:editor", expires_at="2027-01-03",
+    )
+
+
+def test_permanent_fact_has_no_expiry(fake_llm):
+    classifier, _ = _classifier(fake_llm)
+    fake_llm.enqueue({"domain": "general", "expires_at": None})
+
+    assert classifier.run("Republic основан в 2009 году", {})["expires_at"] is None
+
+
+def test_expired_entries_are_left_out_of_full_domain_and_meta_loads():
+    repo, cursor = _repo()
+
+    repo.get_knowledge_by_domain("internal_releases")
+
+    assert "expires_at IS NULL OR expires_at > NOW()" in cursor.sql
+
+
+def test_malformed_expiry_means_no_expiry(fake_llm):
+    classifier, _ = _classifier(fake_llm)
+    fake_llm.enqueue({"domain": "general", "expires_at": "через месяц"})
+
+    assert classifier.run("скоро выйдет приложение", {})["expires_at"] is None

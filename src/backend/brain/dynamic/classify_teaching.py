@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+from datetime import date
+
 from backend.brain.base_genai import BaseGenAI
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
 from backend.infrastructure.repositories.postgres import DbGateway
 from backend.infrastructure.repositories.postgres.knowledge_repo import clean_domain
+
+
+def _expiry(value) -> str | None:
+    """The LLM's date if it is one, else no expiry."""
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError):
+        return None
 
 
 class ClassifyTeaching(BaseGenAI):
@@ -39,4 +49,5 @@ class ClassifyTeaching(BaseGenAI):
         tier = raw.get("tier", "specific")
         visibility = raw.get("visibility", "public")
         self._db.get_or_create_domain(domain)
-        return {"domain": domain, "tier": tier, "visibility": visibility}
+        return {"domain": domain, "tier": tier, "visibility": visibility,
+                "expires_at": _expiry(raw.get("expires_at"))}

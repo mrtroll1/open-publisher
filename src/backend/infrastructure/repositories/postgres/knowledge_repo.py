@@ -77,7 +77,7 @@ def _fetch_entries(cur, where: str, params: tuple, order: str = "created_at") ->
     cur.execute(
         f"""SELECT id, tier, domain, title, content, source
            FROM units_of_knowledge
-           WHERE is_active = TRUE AND {where}
+           WHERE is_active = TRUE AND (expires_at IS NULL OR expires_at > NOW()) AND ({where})
            ORDER BY {order}""",
         params,
     )

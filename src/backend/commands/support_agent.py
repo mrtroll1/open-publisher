@@ -14,6 +14,7 @@ from backend.brain.react import ReactLoop
 from backend.brain.tool import Tool, ToolContext
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.query_gateway import check_write
+from backend.infrastructure.memory.prices import subscription_prices
 from backend.infrastructure.memory.reader_lookup import ReaderLookup
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
@@ -26,7 +27,6 @@ MAX_TOOL_FAILURES = 4  # SQL errors are feedback, not a reason to give up early
 ROW_LIMIT = 50
 
 _DB_PARAM = {"type": "string", "enum": ["republic", "redefine"], "description": "База данных"}
-_PRICES_SQL = "SELECT type, currency, value FROM subscription_price WHERE status = 'ACTIVE' ORDER BY currency, value"
 
 
 @dataclass
@@ -97,15 +97,9 @@ class SupportAgent:
         )
         return load_template("email/support-agent.md", {
             "WRITE_NOTE": write_note,
-            "PRICES": self._prices(),
+            "PRICES": subscription_prices(self._read.get("redefine")),
             "KNOWLEDGE": self._retriever.retrieve_full_domain("tech_support"),
         })
-
-    def _prices(self) -> str:
-        redefine = self._read.get("redefine")
-        if not redefine:
-            return "(нет подключения к базе Redefine — цены не называй)"
-        return "\n".join(f"- {p['type']} {p['currency']}: {p['value']}" for p in redefine.execute(_PRICES_SQL))
 
     # --- tools ---
 

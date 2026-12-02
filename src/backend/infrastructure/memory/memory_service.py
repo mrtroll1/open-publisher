@@ -57,9 +57,9 @@ class MemoryService:
 
     # ── TEACH ──────────────────────────────────────────────────
     def teach(self, text: str, domain: str, tier: str,
-              visibility: str = "public") -> str:
+              visibility: str = "public", expires_at: str | None = None) -> str:
         return self._retriever.store_teaching(text, domain=domain, tier=tier,
-                                              visibility=visibility)
+                                              visibility=visibility, expires_at=expires_at)
 
     # ── CONTEXT ────────────────────────────────────────────────
     def get_context(self, *, environment: str | None = None,

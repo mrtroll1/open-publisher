@@ -102,7 +102,7 @@ def test_prompt_carries_live_prices_schema_and_knowledge(fake_llm):
         {"type": "MONTH", "currency": "RUB", "value": 2500}, {"type": "YEAR", "currency": "EUR", "value": 150}]})
     prompt = _agent(fake_llm, read={"redefine": redefine})._system_prompt()
 
-    assert "- MONTH RUB: 2500" in prompt and "- YEAR EUR: 150" in prompt
+    assert "- месяц: 2625 ₽ (2500 ₽ + 5% НДС)" in prompt and "- год: 150 €" in prompt
     assert "tribute_subscription" in prompt and "redefine_subscription_expires_at" in prompt
     assert "apple_iap_subscription" in prompt
     assert "knowledge of tech_support" in prompt

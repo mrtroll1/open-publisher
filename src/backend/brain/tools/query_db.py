@@ -4,14 +4,18 @@ from backend.brain.tool import Tool, ToolContext
 
 _DB_DESCRIPTIONS = {
     "republic_db": "SQL-запрос к основной базе Republic (users, posts, user_comments, authors, magazines)",
-    "redefine_db": "SQL-запрос к базе Redefine (users, subscriptions, payment_transaction, read_stats - статистика по ридам, но самих статей в этой бд нет)",
+    "redefine_db": (
+        "SQL-запрос к базе Redefine (users, subscription, payment_transaction, tribute_subscription, tribute_payment, "
+        "read_stats - статистика по ридам, но самих статей в этой бд нет). "
+        "Число подписчиков, новые, ушедшие, отток и поступления — инструментом subscribers, не этим"
+    ),
     "agent_db": "SQL-запрос к внутренней базе агента (messages, units_of_knowledge, users, environments, run_logs, tool_permissions)",
 }
 
 
 _DB_EXAMPLES = {
     "republic_db": ["сколько статей вышло в ноябре?", "топ-10 статей по комментариям за неделю"],
-    "redefine_db": ["сколько сейчас активных подписчиков?", "сколько платежей прошло вчера?"],
+    "redefine_db": ["сколько платежей прошло вчера?", "кто из подписчиков читал больше всех в ноябре?"],
     "agent_db": ["что ты делал в прошлом запуске?", "сколько записей в базе знаний?"],
 }
 

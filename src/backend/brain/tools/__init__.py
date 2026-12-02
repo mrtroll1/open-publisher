@@ -11,6 +11,7 @@ from backend.brain.tools.invoice import make_invoice_tool
 from backend.brain.tools.permissions import make_permissions_tool
 from backend.brain.tools.query_db import make_query_db_tools
 from backend.brain.tools.search import make_search_tool
+from backend.brain.tools.subscribers import make_subscribers_tool
 from backend.brain.tools.support import make_support_tool
 from backend.brain.tools.teach import make_teach_tool
 from backend.brain.tools.users import make_user_tool
@@ -29,6 +30,7 @@ __all__ = [
     "make_permissions_tool",
     "make_query_db_tools",
     "make_search_tool",
+    "make_subscribers_tool",
     "make_support_tool",
     "make_teach_tool",
     "make_user_tool",

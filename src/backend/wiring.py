@@ -28,6 +28,7 @@ from backend.brain.tools import (
     make_permissions_tool,
     make_query_db_tools,
     make_search_tool,
+    make_subscribers_tool,
     make_support_tool,
     make_teach_tool,
     make_user_tool,
@@ -215,9 +216,11 @@ def _create_query_db_map(llm, query_gateways, db) -> dict:
     return query_db_map
 
 
-def _register_tools(genai, memory, retriever, query_db_map, llm, db) -> None:  # noqa: PLR0913
+def _register_tools(genai, memory, retriever, query_db_map, llm, db, redefine_gw) -> None:  # noqa: PLR0913
     _register_core_tools(genai, memory, retriever, llm, db)
     _register_domain_tools(query_db_map)
+    if redefine_gw:
+        register_tool(make_subscribers_tool(redefine_gw))
     _register_optional_analytics()
 
 
@@ -273,7 +276,7 @@ def create_brain() -> BrainComponents:
     retriever.embed_missing_in_background()
     genai = _create_genai_instances(llm, db, embed, retriever)
     query_db_map = _create_query_db_map(llm, query_gateways, db)
-    _register_tools(genai, memory, retriever, query_db_map, llm, db)
+    _register_tools(genai, memory, retriever, query_db_map, llm, db, query_gateways.get("redefine_db"))
     conv_handler = conversation_handler(llm, db, retriever)
     inbox_workflow = _create_inbox_workflow(llm, db, retriever, genai, query_gateways)
     authorizer = Authorizer(db)

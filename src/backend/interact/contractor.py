@@ -841,7 +841,11 @@ class ContractorHandlers:
                       if i.month == month and i.status == InvoiceStatus.DRAFT), None)
         if not draft:
             return
-        of_month = {a.article_id for a in RepublicGateway().fetch_articles(contractor, month)}
+        try:
+            of_month = {a.article_id for a in RepublicGateway().fetch_articles(contractor, month)}
+        except Exception:  # Republic down: keep the draft rather than half-apply the redirect
+            logger.exception("Stale draft check failed for %s %s", contractor.id, month)
+            return
         if set(draft.article_ids) <= of_month:
             delete_invoice(contractor.id, month)
 

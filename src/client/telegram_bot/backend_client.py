@@ -181,10 +181,13 @@ async def get_pending_editorial(uid: str) -> dict | None:
     return _unwrap(resp)
 
 
-async def update_and_approve_support(uid: str, text: str):
-    resp = await _request_with_retry("POST","/inbox/update-and-approve-support", json={
-        "uid": uid, "text": text,
-    })
+async def revise_support(uid: str, text: str) -> dict | None:
+    resp = await _request_with_retry("POST","/inbox/revise-support", json={"uid": uid, "text": text})
+    return _unwrap(resp)
+
+
+async def execute_support(uid: str) -> dict | None:
+    resp = await _request_with_retry("POST","/inbox/execute-support", json={"uid": uid})
     return _unwrap(resp)
 
 

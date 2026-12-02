@@ -43,6 +43,7 @@ from backend.commands.invoice.batch import GenerateBatchInvoices
 from backend.commands.invoice.generate import GenerateInvoice
 from backend.commands.process_inbox import InboxWorkflow
 from backend.commands.run_code import _set_retriever
+from backend.commands.support_agent import SupportAgent
 from backend.config import (
     DATABASE_URL,
     REDEFINE_RO_DB_HOST,
@@ -50,6 +51,8 @@ from backend.config import (
     REDEFINE_RO_DB_PASS,
     REDEFINE_RO_DB_PORT,
     REDEFINE_RO_DB_USER,
+    REDEFINE_RW_DB_PASS,
+    REDEFINE_RW_DB_USER,
     REDEFINE_SSH_HOST,
     REDEFINE_SSH_KEY_PATH,
     REDEFINE_SSH_USER,
@@ -58,6 +61,8 @@ from backend.config import (
     REPUBLIC_RO_DB_PASS,
     REPUBLIC_RO_DB_PORT,
     REPUBLIC_RO_DB_USER,
+    REPUBLIC_RW_DB_PASS,
+    REPUBLIC_RW_DB_USER,
     REPUBLIC_SSH_HOST,
     REPUBLIC_SSH_KEY_PATH,
     REPUBLIC_SSH_USER,
@@ -75,7 +80,6 @@ from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.gateways.yandex_metrica_gateway import YandexMetricaGateway
 from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
-from backend.infrastructure.memory.user_lookup import SupportUserLookup
 from backend.infrastructure.repositories.postgres import DbGateway
 
 
@@ -146,6 +150,30 @@ def create_query_gateways() -> dict[str, QueryGateway]:
         REDEFINE_RO_DB_USER, REDEFINE_RO_DB_PASS,
     )
     return gateways
+
+
+def create_write_gateways() -> dict[str, QueryGateway]:
+    """Writing connections for support fixes: same DBs and tunnels, separate roles."""
+    gateways: dict[str, QueryGateway] = {}
+    if REPUBLIC_RW_DB_USER:
+        _try_add_gateway(
+            gateways, "republic",
+            REPUBLIC_SSH_HOST, REPUBLIC_SSH_USER, REPUBLIC_SSH_KEY_PATH,
+            REPUBLIC_RO_DB_HOST, REPUBLIC_RO_DB_PORT, REPUBLIC_RO_DB_NAME,
+            REPUBLIC_RW_DB_USER, REPUBLIC_RW_DB_PASS,
+        )
+    if REDEFINE_RW_DB_USER:
+        _try_add_gateway(
+            gateways, "redefine",
+            REDEFINE_SSH_HOST, REDEFINE_SSH_USER, REDEFINE_SSH_KEY_PATH,
+            REDEFINE_RO_DB_HOST, REDEFINE_RO_DB_PORT, REDEFINE_RO_DB_NAME,
+            REDEFINE_RW_DB_USER, REDEFINE_RW_DB_PASS,
+        )
+    return gateways
+
+
+def _by_db(gateways: dict[str, QueryGateway]) -> dict[str, QueryGateway]:
+    return {name.removesuffix("_db"): gw for name, gw in gateways.items()}
 
 
 @dataclass
@@ -227,16 +255,13 @@ def _register_optional_analytics() -> None:
         register_tool(make_cloudflare_tool(cf_gw))
 
 
-def _create_inbox_workflow(llm, db, retriever, genai) -> InboxWorkflow:
-    republic = RepublicGateway()
-    redefine = RedefineGateway()
-    email_gw = EmailGateway()
-    user_lookup = SupportUserLookup(republic_gw=republic, redefine_gw=redefine)
-    tech_support_handler = TechSupportHandler(
-        llm=llm, user_lookup=user_lookup, db=db, retriever=retriever,
+def _create_inbox_workflow(llm, db, retriever, genai, query_gateways) -> InboxWorkflow:
+    agent = SupportAgent(
+        llm, db, retriever,
+        read_gws=_by_db(query_gateways), write_gws=_by_db(create_write_gateways()),
     )
     return InboxWorkflow(
-        tech_support=tech_support_handler, email_gw=email_gw, db=db,
+        tech_support=TechSupportHandler(llm=llm, agent=agent, db=db), email_gw=EmailGateway(), db=db,
         classifier=genai["inbox_classify"], assessor=genai["editorial_assess"],
     )
 
@@ -249,7 +274,7 @@ def create_brain() -> BrainComponents:
     query_db_map = _create_query_db_map(llm, query_gateways, db)
     _register_tools(genai, memory, retriever, query_db_map, llm, db)
     conv_handler = conversation_handler(llm, db, retriever)
-    inbox_workflow = _create_inbox_workflow(llm, db, retriever, genai)
+    inbox_workflow = _create_inbox_workflow(llm, db, retriever, genai, query_gateways)
     authorizer = Authorizer(db)
     router = Router(llm)
     return BrainComponents(

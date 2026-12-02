@@ -38,6 +38,12 @@ def _extract_body(msg: email.message.Message) -> str:
     return _decode_payload(msg)
 
 
+def _is_auto_submitted(msg: email.message.Message) -> bool:
+    """RFC 3834: anything but "no" means a machine wrote it."""
+    value = msg.get("Auto-Submitted", "no").strip().lower()
+    return value != "no" or bool(msg.get("X-Autoreply"))
+
+
 def parse_email_message(uid: str, msg: email.message.Message) -> IncomingEmail:
     return IncomingEmail(
         uid=uid,
@@ -50,4 +56,5 @@ def parse_email_message(uid: str, msg: email.message.Message) -> IncomingEmail:
         message_id=msg.get("Message-ID", ""),
         in_reply_to=msg.get("In-Reply-To", "").strip(),
         references=msg.get("References", "").strip(),
+        auto_submitted=_is_auto_submitted(msg),
     )

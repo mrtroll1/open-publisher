@@ -185,6 +185,11 @@ def _load_tech_config() -> dict:
 _tech = _load_tech_config()
 
 SUPPORT_ADDRESSES: list[str] = _tech.get("support_addresses", [])
+# Regexes over the sender address: mail from these never reaches the LLM.
+AUTOMATED_SENDERS: list[str] = _tech.get("automated_senders", [
+    r"^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|abuse|notifications?|alerts?|devops|webmaster)(\+[^@]*)?@",
+    r"@(.+\.)?(hetzner\.com|gsl\.org|google\.com|facebookmail\.com|sentry\.io|cloudflare\.com)$",
+])
 
 # --- Groupchat ---
 EDITORIAL_CHAT_ID = int(os.getenv("EDITORIAL_CHAT_ID", "0"))
@@ -219,6 +224,12 @@ REDEFINE_RO_DB_PORT = int(os.getenv("REDEFINE_RO_DB_PORT", "5432"))
 REDEFINE_RO_DB_NAME = os.getenv("REDEFINE_RO_DB_NAME", "")
 REDEFINE_RO_DB_USER = os.getenv("REDEFINE_RO_DB_USER", "")
 REDEFINE_RO_DB_PASS = os.getenv("REDEFINE_RO_DB_PASS", "")
+
+# --- External DBs: writing roles for support fixes (same hosts and tunnels as read-only) ---
+REPUBLIC_RW_DB_USER = os.getenv("REPUBLIC_RW_DB_USER", "")
+REPUBLIC_RW_DB_PASS = os.getenv("REPUBLIC_RW_DB_PASS", "")
+REDEFINE_RW_DB_USER = os.getenv("REDEFINE_RW_DB_USER", "")
+REDEFINE_RW_DB_PASS = os.getenv("REDEFINE_RW_DB_PASS", "")
 
 # --- Healthcheck ---
 HEALTHCHECK_DOMAINS = [

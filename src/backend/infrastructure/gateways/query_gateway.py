@@ -1,4 +1,4 @@
-"""Read-only SQL gateways for external and local DBs."""
+"""SQL gateways for external and local DBs: SELECTs, plus transactional writes for support fixes."""
 
 from __future__ import annotations
 
@@ -11,6 +11,13 @@ from sshtunnel import SSHTunnelForwarder
 logger = logging.getLogger(__name__)
 
 _SELECT_RE = re.compile(r"^\s*(SELECT|WITH)\b", re.IGNORECASE)
+_WRITE_RE = re.compile(r"^\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
+
+
+def check_write(sql: str) -> None:
+    """A write is exactly one INSERT/UPDATE/DELETE statement."""
+    if not _WRITE_RE.match(sql) or ";" in sql.strip().rstrip(";"):
+        raise ValueError("Нужен ровно один запрос INSERT, UPDATE или DELETE")
 
 
 class LocalQueryGateway:
@@ -126,6 +133,32 @@ class QueryGateway:
                 return [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
         except Exception:
             # Connection may be stale — reset and re-raise
+            self._conn = None
+            raise
+
+    def execute_writes(self, statements: list[str], *, commit: bool,
+                       expected: list[int] | None = None) -> list[int]:
+        """Run statements in one transaction and return affected row counts.
+
+        commit=False is a dry run (always rolled back). With `expected`, the transaction
+        is committed only if the counts match — the data did not change since the dry run.
+        """
+        for sql in statements:
+            check_write(sql)
+        self._ensure_conn()
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute("BEGIN")
+                counts = []
+                for sql in statements:
+                    cur.execute(sql)
+                    counts.append(cur.rowcount)
+                if expected is not None and counts != expected:
+                    raise ValueError(f"Затронуто строк {counts}, ожидалось {expected} — ничего не изменено")
+                cur.execute("COMMIT" if commit else "ROLLBACK")
+                return counts
+        except Exception:
+            self._conn.close()  # drops the open transaction
             self._conn = None
             raise
 

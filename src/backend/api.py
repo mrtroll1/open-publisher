@@ -87,6 +87,8 @@ def _support_draft_dict(d) -> dict:
         "body": d.email.body[:500],
         "draft_reply": d.draft_reply,
         "can_answer": d.can_answer,
+        "findings": d.findings,
+        "actions": [a.model_dump() for a in d.actions],
     }
 
 
@@ -258,10 +260,15 @@ def fetch_unread() -> BrainResponse:
             results.append(_email_to_entry(item))
     return BrainResponse(result=results)
 
-@app.post("/inbox/update-and-approve-support")
-def update_and_approve_support(req: UidTextRequest) -> BrainResponse:
-    inbox.update_and_approve_support(req.uid, req.text)
-    return BrainResponse(result="ok")
+@app.post("/inbox/revise-support")
+def revise_support(req: UidTextRequest) -> BrainResponse:
+    draft = inbox.revise_support(req.uid, req.text)
+    return BrainResponse(result=_support_draft_dict(draft) if draft else None)
+
+@app.post("/inbox/execute-support")
+def execute_support(req: UidRequest) -> BrainResponse:
+    draft = inbox.execute_support_actions(req.uid)
+    return BrainResponse(result=_support_draft_dict(draft) if draft else None)
 
 @app.get("/inbox/pending-support/{uid}")
 def get_pending_support(uid: str) -> BrainResponse:

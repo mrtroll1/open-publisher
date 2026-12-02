@@ -1,4 +1,4 @@
-"""Channel-independent tech support: context gathering + LLM draft replies."""
+"""Channel-independent tech support: identify the reader, run the support agent, keep the thread."""
 
 from __future__ import annotations
 
@@ -8,42 +8,62 @@ import time
 import uuid
 
 from backend.brain.prompt_loader import load_template
-from backend.config import CLAUDE_MODEL_FAST, CLAUDE_MODEL_SMART
+from backend.commands.support_agent import SupportAgent, SupportCase
+from backend.config import CLAUDE_MODEL_FAST
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.repo_gateway import RepoGateway
-from backend.infrastructure.memory.retriever import KnowledgeRetriever
-from backend.infrastructure.memory.user_lookup import SupportUserLookup
 from backend.infrastructure.repositories.postgres import DbGateway
 from backend.infrastructure.repositories.postgres.message_repo import normalize_email_subject
 from backend.models import IncomingEmail, SupportDraft
 
 logger = logging.getLogger(__name__)
 
+MAX_LOOKUP_EMAILS = 3
+_DIRECTIONS = {"inbound": "<<< входящее", "draft_rejected": "--- черновик, не отправлен"}
+
+
+def _as_json(data) -> str:
+    return json.dumps(data, ensure_ascii=False, default=str, indent=1)
+
 
 class TechSupportHandler:
-    """Context gathering + LLM draft replies for tech support. No email sending."""
+    """Turns a support email into a draft: findings, proposed DB fixes and a reply. No email sending."""
 
-    def __init__(self, llm: ClaudeGateway | None = None,
-                 user_lookup: SupportUserLookup | None = None,
-                 db: DbGateway | None = None,
-                 retriever: KnowledgeRetriever | None = None):
-        self._llm = llm or ClaudeGateway()
-        self._user_lookup = user_lookup or SupportUserLookup()
+    def __init__(self, llm: ClaudeGateway, agent: SupportAgent, db: DbGateway | None = None):
+        self._llm = llm
+        self._agent = agent
         RepoGateway().ensure_repos()
         self._db = db or DbGateway()
         self._db.init_schema()
-        self._retriever = retriever or KnowledgeRetriever()
 
-    def draft_reply(self, email: IncomingEmail) -> SupportDraft:
+    def draft_reply(self, email: IncomingEmail) -> SupportDraft | None:
+        """None when the letter was written by a machine and needs no answer."""
         msg_id = self._save_inbound(email)
-        context = self._build_context(email, msg_id)
-        result = self._generate_draft(email.as_text(), context)
-        logger.info("Drafted support response for %s (uid=%s, can_answer=%s)",
-                     email.from_addr, email.uid, result.get("can_answer"))
-        draft = SupportDraft(email=email, can_answer=result.get("can_answer", False),
-                             draft_reply=result.get("reply", ""))
+        who = self._identify(email)
+        if who.get("automated"):
+            logger.info("Support email uid=%s is automated, no draft", email.uid)
+            return None
+        draft = SupportDraft(email=email, can_answer=False, draft_reply="",
+                             request=self._request(email, msg_id, who))
         draft._inbound_msg_id = msg_id
+        self._apply(draft, self._agent.run(draft.request))
         return draft
+
+    def revise(self, draft: SupportDraft, instruction: str) -> None:
+        """Redo the draft following the admin's instruction. Unconfirmed DB changes are dropped."""
+        draft.instructions.append(instruction)
+        self._apply(draft, self._agent.run(draft.request + self._revision(draft)))
+
+    def execute_actions(self, draft: SupportDraft) -> None:
+        self._agent.execute(draft.pending_actions())
+
+    @staticmethod
+    def _apply(draft: SupportDraft, case: SupportCase) -> None:
+        draft.draft_reply, draft.findings, draft.can_answer = case.reply, case.findings, case.can_answer
+        draft.actions = [a for a in draft.actions if a.result] + case.actions
+        draft.run_id = case.run_id
+        logger.info("Support agent run %s for uid=%s: can_answer=%s, actions=%d",
+                    case.run_id, draft.email.uid, case.can_answer, len(case.actions))
 
     def _save_inbound(self, email: IncomingEmail) -> str:
         parent_id = self._db.find_email_parent(
@@ -67,20 +87,41 @@ class TechSupportHandler:
             "direction": "inbound", "uid": email.uid,
         }
 
-    def _build_context(self, email: IncomingEmail, msg_id: str) -> str:
-        history = self._db.get_thread_history(msg_id)
-        user_data = self._fetch_user_data(email.as_text(), email.reply_to or email.from_addr)
-        thread_context = self._format_thread(history) if len(history) > 1 else ""
-        return "\n\n".join(filter(None, [user_data, thread_context]))
+    # --- Agent input ---
 
-    def _generate_draft(self, email_text: str, context: str) -> dict:
-        knowledge = (self._retriever.get_domain_context("tech_support")
-                     + "\n\n"
-                     + self._retriever.retrieve(email_text, domain="tech_support", limit=5))
-        prompt = load_template("email/support-email.md", {
-            "KNOWLEDGE": knowledge, "USER_DATA": context, "EMAIL": email_text,
-        })
-        return self._llm.call(prompt, CLAUDE_MODEL_SMART)
+    def _request(self, email: IncomingEmail, msg_id: str, who: dict) -> str:
+        history = self._db.get_thread_history(msg_id)
+        emails = (who.get("emails") or [email.reply_to or email.from_addr])[:MAX_LOOKUP_EMAILS]
+        telegram = who.get("telegram") or ""
+        found = [
+            f"### find_reader(email={addr!r}, telegram={telegram!r})\n"
+            + _as_json(self._agent.lookup.find(addr, telegram))
+            for addr in emails
+        ]
+        return "\n\n".join(filter(None, [
+            "## Письмо\n" + self._email_text(email),
+            self._format_thread(history) if len(history) > 1 else "",
+            "## Что уже найдено\n" + "\n\n".join(found),
+        ]))
+
+    @staticmethod
+    def _email_text(email: IncomingEmail) -> str:
+        return (f"From: {email.from_addr}\nReply-To: {email.reply_to}\nTo: {email.to_addr}\n"
+                f"Date: {email.date}\nSubject: {email.subject}\n\n{email.body}")
+
+    @staticmethod
+    def _revision(draft: SupportDraft) -> str:
+        done = "\n".join(f"- [{a.db}] {a.sql} — {a.result}" for a in draft.actions if a.result)
+        instructions = "\n".join(f"{i}. {text}" for i, text in enumerate(draft.instructions, 1))
+        return "\n\n".join(filter(None, [
+            "",
+            "## Твой предыдущий разбор\n" + draft.findings,
+            "## Твой предыдущий черновик ответа\n" + draft.draft_reply,
+            "## Уже выполненные изменения в базах\n" + done if done else "",
+            "## Указания Луки\n" + instructions,
+            "Переделай разбор и ответ по последнему указанию, учитывая предыдущие. Предложенные, но не "
+            "подтверждённые изменения сброшены: если они всё ещё нужны, предложи их заново.",
+        ]))
 
     def save_outbound(self, _uid: str, draft: SupportDraft) -> None:
         inbound_id = getattr(draft, "_inbound_msg_id", None)
@@ -114,11 +155,9 @@ class TechSupportHandler:
                 },
             )
 
-    def _run_triage(self, email_text: str) -> dict:
-        triage_knowledge = self._retriever.retrieve_full_domain("support_triage")
-        prompt = load_template("email/support-triage.md", {
-            "KNOWLEDGE": triage_knowledge, "EMAIL": email_text,
-        })
+    def _identify(self, email: IncomingEmail) -> dict:
+        """Cheap pass before the agent: is there a person to answer, and how to find them."""
+        prompt = load_template("email/support-identify.md", {"EMAIL": self._email_text(email)})
         t0 = time.time()
         result = self._llm.call(prompt, CLAUDE_MODEL_FAST)
         self._db.save_message(
@@ -128,21 +167,12 @@ class TechSupportHandler:
         )
         return result
 
-    def _fetch_user_data(self, email_text: str, fallback_email: str) -> str:
-        result = self._run_triage(email_text)
-        needs = result.get("needs", [])
-        lookup_email = result.get("lookup_email") or fallback_email
-        logger.info("Support triage: needs=%s, lookup_email=%s", needs, lookup_email)
-        if not needs or not lookup_email:
-            return ""
-        return self._user_lookup.fetch_and_format(lookup_email, needs)
-
     @staticmethod
     def _format_thread(history: list[dict]) -> str:
         lines = ["## История переписки"]
         for msg in history:
             meta = msg.get("metadata") or {}
-            direction = "<<< входящее" if meta.get("direction") == "inbound" else ">>> исходящее"
+            direction = _DIRECTIONS.get(meta.get("direction"), ">>> исходящее")
             from_addr = meta.get("from", "")
             date = meta.get("date", "")
             subject = meta.get("subject", "")

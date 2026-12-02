@@ -7,6 +7,7 @@ import logging
 from datetime import datetime
 
 from aiogram import types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
 from telegram_bot import backend_client, replies
@@ -22,6 +23,7 @@ from telegram_bot.handler_utils import (
     send_typing,
 )
 from telegram_bot.handlers.conversation_handlers import _handle_nl_reply, handle_kedit_reply
+from telegram_bot.handlers.support_handlers import _send_support_draft
 from telegram_bot.renderer import render
 
 logger = logging.getLogger(__name__)
@@ -353,22 +355,15 @@ async def handle_admin_reply(message: types.Message, state: FSMContext) -> None:
 
 
 async def _handle_draft_reply(message: types.Message, uid: str) -> None:
-    draft = await backend_client.get_pending_support(uid)
+    """A reply to a support draft is an instruction to redo it; the new draft comes as a new message."""
+    status = await message.reply(replies.tech_support.revising)
+    draft = await backend_client.revise_support(uid, message.text.strip())
     if not draft:
-        await message.reply(replies.tech_support.expired)
+        await status.edit_text(replies.tech_support.expired)
         return
-
-    text = message.text.strip()
-
-    _GREETING_PREFIXES = ("здравствуйте", "добрый", "привет", "уважаем", "hi ", "hello", "dear")
-    text_lower = text.lower().strip()
-    is_replacement = any(text_lower.startswith(p) for p in _GREETING_PREFIXES) or len(text) > 100
-
-    if is_replacement:
-        await backend_client.update_and_approve_support(uid, message.text)
-        addr = draft.get("reply_to") or draft.get("from_addr", "")
-        await message.reply(replies.tech_support.replacement_sent.format(addr=addr))
-    else:
-        await backend_client.skip_support(uid)
-        await backend_client.store_feedback(text, "tech_support")
-        await message.reply(replies.tech_support.feedback_noted)
+    await status.delete()
+    try:
+        await message.reply_to_message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await _send_support_draft(message.chat.id, draft)

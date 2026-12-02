@@ -147,13 +147,31 @@ def test_inbox_pending_editorial_not_found(client):
     assert r.json()["result"] is None
 
 
-def test_inbox_update_and_approve_support(client):
-    _fake_components.inbox.update_and_approve_support.return_value = None
+def test_inbox_revise_support_passes_instruction(client):
+    _fake_components.inbox.revise_support.return_value = None
 
-    r = client.post("/inbox/update-and-approve-support", json={"uid": "123", "text": "new reply"})
+    r = client.post("/inbox/revise-support", json={"uid": "123", "text": "короче"})
 
     assert r.status_code == 200
-    _fake_components.inbox.update_and_approve_support.assert_called_once_with("123", "new reply")
+    assert r.json()["result"] is None
+    _fake_components.inbox.revise_support.assert_called_once_with("123", "короче")
+
+
+def test_inbox_execute_support_returns_draft_with_action_results(client):
+    from backend.models import IncomingEmail, SupportAction, SupportDraft
+
+    email = IncomingEmail(uid="123", from_addr="a@b.c", subject="s", body="b", date="d")
+    action = SupportAction(db="redefine", sql="UPDATE x SET y = 1 WHERE id = 1", reason="r", rows=1,
+                           result="выполнено, строк: 1")
+    _fake_components.inbox.execute_support_actions.return_value = SupportDraft(
+        email=email, can_answer=True, draft_reply="ok", findings="f", actions=[action])
+
+    r = client.post("/inbox/execute-support", json={"uid": "123"})
+
+    result = r.json()["result"]
+    assert result["findings"] == "f"
+    assert result["actions"][0]["result"] == "выполнено, строк: 1"
+    _fake_components.inbox.execute_support_actions.assert_called_once_with("123")
 
 
 # ── Memory ──────────────────────────────────────────────────────────

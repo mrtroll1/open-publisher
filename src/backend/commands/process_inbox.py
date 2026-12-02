@@ -6,11 +6,12 @@ LLM classify/assess stays in brain/dynamic.
 from __future__ import annotations
 
 import logging
+import re
 
 from backend.brain.dynamic.assess_editorial import AssessEditorial
 from backend.brain.dynamic.classify_inbox import ClassifyInbox
 from backend.commands.draft_support import TechSupportHandler
-from backend.config import CHIEF_EDITOR_EMAIL, SUPPORT_ADDRESSES
+from backend.config import AUTOMATED_SENDERS, CHIEF_EDITOR_EMAIL, SUPPORT_ADDRESSES
 from backend.infrastructure.gateways.email_gateway import EmailGateway
 from backend.infrastructure.repositories.postgres import DbGateway
 from backend.models import EditorialItem, InboxCategory, IncomingEmail, PendingItem, SupportDraft
@@ -18,14 +19,25 @@ from backend.models import EditorialItem, InboxCategory, IncomingEmail, PendingI
 logger = logging.getLogger(__name__)
 
 
+def is_automated(email: IncomingEmail) -> bool:
+    """Notifications, monitoring and auto-replies: nobody to answer, so no LLM.
+
+    Our own contact forms send from the support addresses on behalf of a reader — never automated.
+    """
+    sender = email.from_addr.lower()
+    if sender in SUPPORT_ADDRESSES:
+        return False
+    return email.auto_submitted or any(re.search(pattern, sender) for pattern in AUTOMATED_SENDERS)
+
+
 class InboxWorkflow:
     """Approval workflow state and deterministic routing for inbox items."""
 
-    def __init__(self, tech_support: TechSupportHandler | None = None,
+    def __init__(self, tech_support: TechSupportHandler,
                  email_gw: EmailGateway | None = None, db: DbGateway | None = None,
                  classifier: ClassifyInbox | None = None,
                  assessor: AssessEditorial | None = None):
-        self._tech_support = tech_support or TechSupportHandler()
+        self._tech_support = tech_support
         self._email_gw = email_gw or EmailGateway()
         self._db = db or DbGateway()
         self._classifier = classifier
@@ -37,6 +49,9 @@ class InboxWorkflow:
 
     def process(self, email: IncomingEmail) -> PendingItem | None:
         """Classify and handle an incoming email. Returns pending item or None."""
+        if is_automated(email):
+            logger.info("Skipping automated email from %s: %s", email.from_addr, email.subject)
+            return None
         category = self.classify_by_address(email)
         if category == "unknown" and self._classifier:
             result = self._classifier.run(email.as_text(), {})
@@ -51,7 +66,7 @@ class InboxWorkflow:
         if email.uid in self._pending_support:
             return None
         draft = self._tech_support.draft_reply(email)
-        return self.register_support_draft(email, draft)
+        return self.register_support_draft(email, draft) if draft else None
 
     def _handle_editorial(self, email: IncomingEmail) -> PendingItem | None:
         if not CHIEF_EDITOR_EMAIL or not self._assessor:
@@ -76,7 +91,7 @@ class InboxWorkflow:
         decision_id = self._db.save_message(
             text=draft.draft_reply, environment="email", type="system",
             metadata={"task": "SUPPORT_ANSWER", "status": "PENDING",
-                      "input_message_ids": [email.message_id]},
+                      "input_message_ids": [email.message_id], **self._agent_metadata(draft)},
         )
         draft.decision_id = decision_id
         self._pending_support[email.uid] = draft
@@ -114,12 +129,28 @@ class InboxWorkflow:
         self._tech_support.save_outbound(uid, draft)
         return draft
 
-    def update_and_approve_support(self, uid: str, new_reply: str) -> SupportDraft | None:
+    def revise_support(self, uid: str, instruction: str) -> SupportDraft | None:
+        """Admin replied to the draft: redo it following the instruction."""
         draft = self._pending_support.get(uid)
         if not draft:
             return None
-        draft.draft_reply = new_reply
-        return self.approve_support(uid)
+        self._tech_support.revise(draft, instruction)
+        self._db.update_metadata(draft.decision_id, self._agent_metadata(draft))
+        return draft
+
+    def execute_support_actions(self, uid: str) -> SupportDraft | None:
+        """Admin confirmed the proposed DB changes: run them."""
+        draft = self._pending_support.get(uid)
+        if not draft:
+            return None
+        self._tech_support.execute_actions(draft)
+        self._db.update_metadata(draft.decision_id, self._agent_metadata(draft))
+        return draft
+
+    @staticmethod
+    def _agent_metadata(draft: SupportDraft) -> dict:
+        return {"findings": draft.findings, "run_id": draft.run_id, "instructions": draft.instructions,
+                "actions": [a.model_dump() for a in draft.actions]}
 
     def skip_support(self, uid: str) -> None:
         draft = self._pending_support.pop(uid, None)

@@ -149,11 +149,18 @@ async def command(cmd: str, args: str, environment_id: str, user_id: str) -> dic
 
 
 async def capabilities(environment_id: str, user_id: str) -> dict:
-    """Роль пользователя, умения ассистента и сценарии подрядчика — для /menu и /help."""
-    resp = await _request_with_retry("GET", "/capabilities", params={
-        "environment_id": environment_id, "user_id": user_id,
-    })
-    return _unwrap(resp)
+    """Роль пользователя, умения ассистента и сценарии подрядчика — для /menu и /help.
+
+    Это дополнение к меню: если бэкенд не ответил, команды и кнопки всё равно должны прийти.
+    """
+    try:
+        resp = await _request_with_retry("GET", "/capabilities", params={
+            "environment_id": environment_id, "user_id": user_id,
+        })
+        return _unwrap(resp)
+    except Exception:
+        logger.exception("Capabilities unavailable")
+        return {"role": "", "tools": [], "scenarios": []}
 
 
 # --- Inbox ---

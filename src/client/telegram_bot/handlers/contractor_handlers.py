@@ -139,7 +139,7 @@ async def handle_menu(message: types.Message, state: FSMContext) -> None:
     if caps["tools"] and (in_group or caps["role"] in _BRAIN_ROLES):
         how = f"упомяните @{BOT_USERNAME} или ответьте на моё сообщение" if in_group else "просто напишите"
         parts.append(f"Ассистент — {how} обычным текстом:\n" + "\n".join(t["line"] for t in caps["tools"]))
-    if not admin and not in_group:
+    if caps["scenarios"] and not admin and not in_group:
         parts.append("Без команд:\n" + "\n".join(caps["scenarios"]))
     parts.append("Подробности: /help <команда>")
     await _send(message, "\n\n".join(parts))

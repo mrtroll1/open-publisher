@@ -23,7 +23,7 @@ from collections.abc import Callable
 
 from aiogram import Dispatcher, F, types
 from aiogram.enums import ChatAction
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeChat
@@ -321,7 +321,7 @@ async def _route_admin_document(message: types.Message, state: FSMContext) -> No
     if not is_admin(message.from_user.id):
         return
     command = COMMANDS.get(_parse_command(message.caption))
-    if command:
+    if command and command.audience == ADMIN:
         await command.handler(message, state)
 
 
@@ -333,14 +333,20 @@ def _bot_commands(*, is_admin: bool, in_group: bool = False) -> list[BotCommand]
 
 
 async def set_bot_commands(bot) -> None:
-    """Telegram's command menu, per role: everyone, group chats, each admin."""
-    await bot.set_my_commands(_bot_commands(is_admin=False))
-    await bot.set_my_commands(_bot_commands(is_admin=False, in_group=True), scope=BotCommandScopeAllGroupChats())
-    for admin_id in get_admin_ids():
+    """Telegram's command menu, per role: everyone, group chats, each admin.
+
+    The menu is cosmetic: a scope Telegram refuses (e.g. an admin who never opened the bot) must not stop startup.
+    """
+    menus = [
+        (None, _bot_commands(is_admin=False)),
+        (BotCommandScopeAllGroupChats(), _bot_commands(is_admin=False, in_group=True)),
+        *[(BotCommandScopeChat(chat_id=admin_id), _bot_commands(is_admin=True)) for admin_id in get_admin_ids()],
+    ]
+    for scope, bot_commands in menus:
         try:
-            await bot.set_my_commands(_bot_commands(is_admin=True), scope=BotCommandScopeChat(chat_id=admin_id))
-        except TelegramBadRequest:  # admin has never opened the bot — Telegram has no such chat yet
-            logger.warning("No chat with admin %s, command menu not set", admin_id)
+            await bot.set_my_commands(bot_commands, scope=scope)
+        except TelegramAPIError:
+            logger.warning("Command menu not set for scope %s", scope, exc_info=True)
 
 
 def register_all(dp: Dispatcher) -> None:

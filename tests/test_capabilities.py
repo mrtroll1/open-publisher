@@ -6,17 +6,20 @@
 """
 
 import ast
+import asyncio
 import inspect
 import os
 import re
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-token")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "client"))
 
+from telegram_bot import backend_client
 from telegram_bot import commands as bot_commands
 from telegram_bot.commands import ADMIN, ALL, COMMANDS, CONTRACTOR, Command
 
@@ -135,6 +138,18 @@ def test_commands_sent_to_backend_exist_as_tools():
     }
     assert called
     assert called <= {t.name for t in TOOLS}
+
+
+@pytest.mark.parametrize("failure", [
+    AsyncMock(side_effect=ConnectionError("backend is down")),
+    AsyncMock(return_value=MagicMock(raise_for_status=MagicMock(side_effect=RuntimeError("404 Not Found")))),
+], ids=["no connection", "http error"])
+def test_menu_survives_backend_without_capabilities(failure):
+    """/menu и /help зовут capabilities до кнопок подрядчика — сбой не должен их отменять."""
+    with patch.object(backend_client, "_request_with_retry", failure):
+        caps = asyncio.run(backend_client.capabilities("42", "42"))
+
+    assert caps == {"role": "", "tools": [], "scenarios": []}
 
 
 # ── Инструменты ассистента ───────────────────────────────────────────

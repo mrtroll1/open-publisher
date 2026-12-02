@@ -20,6 +20,7 @@ from telegram_bot.handler_utils import (
     _support_draft_map,
     send_typing,
 )
+from telegram_bot.support_view import draft_buttons, format_draft_text
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ async def handle_code_rate_callback(callback: CallbackQuery) -> None:
 
 
 async def handle_support_callback(callback: CallbackQuery) -> None:
-    """Handle send/skip button presses for tech support drafts."""
+    """Handle confirm/send/skip button presses for tech support drafts."""
     await callback.answer()
     parts = callback.data.split(":")
     if len(parts) != 3:
@@ -184,7 +185,11 @@ async def handle_support_callback(callback: CallbackQuery) -> None:
         await _safe_edit_text(callback.message, replies.tech_support.expired)
         return
 
-    if action == "send":
+    if action == "exec":
+        await _safe_edit_text(callback.message, replies.tech_support.executing)
+        draft = await backend_client.execute_support(uid)
+        await callback.message.edit_text(format_draft_text(draft), reply_markup=_support_buttons(draft))
+    elif action == "send":
         await backend_client.approve_support(uid)
         addr = draft.get("reply_to") or draft.get("from_addr", "")
         await _safe_edit_text(callback.message, replies.tech_support.reply_sent.format(addr=addr))
@@ -216,25 +221,14 @@ async def handle_editorial_callback(callback: CallbackQuery) -> None:
             from_addr=item.get("from_addr", "")))
 
 
-def _format_draft_text(draft: dict) -> str:
-    header = f"From: {draft['from_addr']}\n"
-    reply_to = draft.get("reply_to", "")
-    if reply_to and reply_to != draft["from_addr"]:
-        header += f"Reply-To: {reply_to}\n"
-    draft_header = replies.tech_support.draft_header if draft.get("can_answer") else replies.tech_support.draft_header_uncertain
-    return f"{header}Subject: {draft['subject']}\n\n{draft['body']}\n\n{draft_header}\n{draft['draft_reply']}"
-
-
-def _support_buttons(uid: str) -> InlineKeyboardMarkup:
+def _support_buttons(draft: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=replies.tech_support.btn_send, callback_data=f"support:send:{uid}"),
-        InlineKeyboardButton(text=replies.tech_support.btn_skip, callback_data=f"support:skip:{uid}"),
+        InlineKeyboardButton(text=text, callback_data=data) for text, data in draft_buttons(draft)
     ]])
 
 
 async def _send_support_draft(admin_id: int, draft: dict) -> None:
-    text = _format_draft_text(draft)
-    sent = await bot.send_message(admin_id, text, reply_markup=_support_buttons(draft["uid"]))
+    sent = await bot.send_message(admin_id, format_draft_text(draft), reply_markup=_support_buttons(draft))
     _support_draft_map[(admin_id, sent.message_id)] = draft["uid"]
 
 

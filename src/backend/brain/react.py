@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from backend.brain.authorizer import AuthContext
@@ -12,7 +14,7 @@ from backend.brain.context import (
     build_system_prompt,
     tool_declarations,
 )
-from backend.brain.tool import Tool
+from backend.brain.tool import Tool, ToolContext
 from backend.config import CLAUDE_MODEL_SMART
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
@@ -61,8 +63,8 @@ def _execute_tool_calls(tool_calls, tools_by_name, auth_ctx, failed_tools, _log)
     return results
 
 
-def _has_repeated_failures(failed_tools) -> bool:
-    return any(c >= 2 for c in failed_tools.values())
+def _has_repeated_failures(failed_tools, limit: int = 2) -> bool:
+    return any(c >= limit for c in failed_tools.values())
 
 
 def conversation_handler(
@@ -115,7 +117,6 @@ class _ConversationContext:
         self.user_context = ""
         self.knowledge = ""
         self.goals_summary = ""
-        self.system_prompt = ""
 
     def log(self, type: str, content: dict):
         self.db.log_run_step(self.run_id, self._step, type, content)
@@ -161,25 +162,52 @@ class _ConversationContext:
         return self._reply(reply)
 
     def react_loop(self, system_prompt: str, conv_tools: list[Tool]) -> dict:
-        self.system_prompt = system_prompt
-        declarations = tool_declarations(conv_tools)
-        tools_by_name = {t.name: t for t in conv_tools}
+        loop = ReactLoop(self.llm, system_prompt, conv_tools, self.auth.ctx, log=self.log, emit=self._emit)
+        text, exhausted = loop.run(self.input)
+        fallback = "Превышен лимит шагов." if exhausted else "Не удалось сформировать ответ."
+        return self._reply(text or fallback)
 
-        self._emit("llm", "Думаю...")
+
+def _noop(*_args) -> None:
+    return None
+
+
+@dataclass
+class ReactLoop:
+    """LLM ↔ tools loop: call tools until the model answers in text, `stop` fires or steps run out."""
+    llm: ClaudeGateway
+    system_prompt: str
+    tools: list[Tool]
+    tool_ctx: ToolContext
+    log: Callable[[str, dict], None] = _noop
+    emit: Callable[[str, str], None] = _noop
+    stop: Callable[[], bool] = lambda: False
+    max_steps: int = MAX_TOOL_STEPS
+    max_failures: int = 2  # per tool, before the loop gives up
+    model: str = CLAUDE_MODEL_SMART
+
+    def run(self, user_input: str) -> tuple[str | None, bool]:
+        """Returns (final text, exhausted). exhausted = ended without a text answer from the model."""
+        declarations = tool_declarations(self.tools)
+        tools_by_name = {t.name: t for t in self.tools}
+
+        self.emit("llm", "Думаю...")
         text, tool_calls, resp_content = self.llm.call_with_tools(
-            system_prompt, self.input, declarations, model=CLAUDE_MODEL_SMART,
+            self.system_prompt, user_input, declarations, model=self.model,
         )
-        turn_history = self._init_turn_history(resp_content)
+        turn_history = self._init_turn_history(user_input, resp_content)
         failed_tools: dict[str, int] = {}
 
-        for iteration in range(MAX_TOOL_STEPS):
+        for iteration in range(self.max_steps):
             if not tool_calls:
-                return self._reply(text or "Не удалось сформировать ответ.")
+                return text, False
 
-            self._emit("tool", ", ".join(tc["name"] for tc in tool_calls))
-            results = _execute_tool_calls(tool_calls, tools_by_name, self.auth.ctx, failed_tools, self.log)
+            self.emit("tool", ", ".join(tc["name"] for tc in tool_calls))
+            results = _execute_tool_calls(tool_calls, tools_by_name, self.tool_ctx, failed_tools, self.log)
 
-            if _has_repeated_failures(failed_tools):
+            if self.stop():
+                return text, False
+            if _has_repeated_failures(failed_tools, self.max_failures):
                 self._log_repeated_failures(failed_tools)
                 break
 
@@ -188,24 +216,24 @@ class _ConversationContext:
             )
             self._append_turn(turn_history, results, resp_content)
 
-        return self._reply(text or "Превышен лимит шагов.")
+        return text, True
 
-    def _init_turn_history(self, resp_content):
-        history = [self.llm.user_message(self.input)]
+    def _init_turn_history(self, user_input, resp_content):
+        history = [self.llm.user_message(user_input)]
         if resp_content:
             history.append(resp_content)
         return history
 
     def _continue_loop(self, turn_history, results, declarations, iteration):
-        self._emit("llm", f"Думаю... (шаг {iteration + 2})")
-        is_last_step = iteration == MAX_TOOL_STEPS - 2
+        self.emit("llm", f"Думаю... (шаг {iteration + 2})")
+        is_last_step = iteration == self.max_steps - 2
         final_hint = (
             "\n\n[SYSTEM: это последний доступный шаг. "
             "Сформулируй финальный ответ на основе уже полученных данных. "
             "НЕ вызывай инструменты.]"
         ) if is_last_step else None
         return self.llm.continue_with_tool_results(
-            turn_history, results, declarations, model=CLAUDE_MODEL_SMART,
+            turn_history, results, declarations, model=self.model,
             extra_instruction=final_hint, system_prompt=self.system_prompt,
         )
 
@@ -215,6 +243,6 @@ class _ConversationContext:
             turn_history.append(resp_content)
 
     def _log_repeated_failures(self, failed_tools):
-        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items() if c >= 2)
+        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items() if c >= self.max_failures)
         logger.warning("Breaking ReAct loop — repeated tool failures: %s", errors)
         self.log("loop_break", {"reason": "repeated failures", "details": errors})

@@ -275,8 +275,15 @@ class tech_support:
     draft_header_uncertain = "--- Черновик ответа (⚠ не уверен в ответе) ---"
     btn_send = "Отправить"
     btn_skip = "Пропустить"
-    replacement_sent = "Отправлено вместо черновика на {addr}."
-    feedback_noted = "Учту на будущее. Письмо пропущено."
+    draft_header_no_reply = "--- Ответ не требуется ---"
+    findings_header = "--- Что нашёл ---"
+    actions_header = "--- Изменения в базах (ждут подтверждения) ---"
+    actions_done_header = "--- Изменения в базах ---"
+    action = "{n}. [{db}] {reason}\n{sql}\n→ {outcome}"
+    btn_execute = "Подтвердить изменения"
+    revising = "Переписываю..."
+    executing = "Выполняю..."
+    reply_hint = "Ответьте на это сообщение, чтобы я переписал черновик."
 
 
 # ── Editorial ──────────────────────────────────────────────────────

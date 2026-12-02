@@ -2,8 +2,10 @@
 
 from unittest.mock import MagicMock, patch
 
-from backend.commands.process_inbox import InboxWorkflow
-from backend.models import EditorialItem, InboxCategory, IncomingEmail, SupportDraft
+import pytest
+
+from backend.commands.process_inbox import InboxWorkflow, is_automated
+from backend.models import EditorialItem, InboxCategory, IncomingEmail, SupportAction, SupportDraft
 
 
 def _make_email(**overrides):
@@ -89,16 +91,94 @@ def test_skip_support_removes_pending_without_sending():
     assert not wf.is_support_pending("e1")
 
 
-def test_update_and_approve_uses_new_text():
+def test_revise_hands_instruction_to_tech_support_and_keeps_draft_pending():
     wf, deps = _make_workflow()
     email = _make_email()
     draft = SupportDraft(email=email, can_answer=True, draft_reply="old reply")
     wf.register_support_draft(email, draft)
 
-    result = wf.update_and_approve_support("e1", "corrected reply")
+    result = wf.revise_support("e1", "короче")
 
-    assert result.draft_reply == "corrected reply"
-    deps["email_gw"].send_reply.assert_called_once()
+    assert result is draft
+    deps["tech_support"].revise.assert_called_once_with(draft, "короче")
+    deps["email_gw"].send_reply.assert_not_called()
+    assert wf.is_support_pending("e1")
+
+
+def test_execute_support_actions_runs_them_and_records_the_outcome():
+    wf, deps = _make_workflow()
+    email = _make_email()
+    action = SupportAction(db="redefine", sql="UPDATE subscription SET x = 1 WHERE id = 'a'", reason="r", rows=1)
+    draft = SupportDraft(email=email, can_answer=True, draft_reply="fixed", actions=[action])
+    wf.register_support_draft(email, draft)
+
+    result = wf.execute_support_actions("e1")
+
+    assert result is draft
+    deps["tech_support"].execute_actions.assert_called_once_with(draft)
+    recorded = deps["db"].update_metadata.call_args.args[1]
+    assert recorded["actions"][0]["sql"] == action.sql
+    deps["email_gw"].send_reply.assert_not_called()
+
+
+def test_revise_and_execute_on_unknown_uid_return_none():
+    wf, _ = _make_workflow()
+
+    assert wf.revise_support("nope", "x") is None
+    assert wf.execute_support_actions("nope") is None
+
+
+# ── Automated mail never reaches the LLM ────────────────────────────
+
+
+@pytest.mark.parametrize("sender", [
+    "noreply@hetzner.com", "no-reply@accounts.google.com", "abuse@hetzner.com",
+    "devops@redefine.family", "webmaster@redefine.family", "gsl@gsl.org", "MAILER-DAEMON@mail.example.com",
+])
+def test_automated_senders_are_dropped_before_any_llm(sender):
+    wf, deps = _make_workflow()
+
+    item = wf.process(_make_email(from_addr=sender, to_addr="support@test.com"))
+
+    assert item is None
+    deps["classifier"].run.assert_not_called()
+    deps["tech_support"].draft_reply.assert_not_called()
+
+
+def test_auto_submitted_header_marks_email_as_automated():
+    assert is_automated(_make_email(from_addr="someone@gmail.com", auto_submitted=True))
+    assert not is_automated(_make_email(from_addr="someone@gmail.com"))
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_own_contact_form_is_never_automated():
+    form = _make_email(from_addr="support@test.com", reply_to="reader@gmail.com", auto_submitted=True)
+
+    assert not is_automated(form)
+
+
+def test_auto_submitted_is_read_from_headers():
+    from email.message import EmailMessage
+
+    from backend.infrastructure.gateways.email_utils import parse_email_message
+
+    auto, human = EmailMessage(), EmailMessage()
+    auto["Auto-Submitted"] = "auto-replied"
+    human["Auto-Submitted"] = "no"
+
+    assert parse_email_message("1", auto).auto_submitted
+    assert not parse_email_message("2", human).auto_submitted
+    assert not parse_email_message("3", EmailMessage()).auto_submitted
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_no_pending_item_when_tech_support_returns_no_draft():
+    tech_support = MagicMock()
+    tech_support.draft_reply.return_value = None
+    wf, _ = _make_workflow(tech_support=tech_support)
+
+    assert wf.process(_make_email(to_addr="support@test.com")) is None
+    assert not wf.is_support_pending("e1")
 
 
 def test_approve_nonexistent_returns_none():

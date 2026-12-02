@@ -354,9 +354,19 @@ class IncomingEmail(BaseModel):
     message_id: str = ""
     in_reply_to: str = ""
     references: str = ""
+    auto_submitted: bool = False  # sender marked it as machine-generated (auto-reply, notification)
 
     def as_text(self) -> str:
         return f"From: {self.from_addr}\nSubject: {self.subject}\n\n{self.body}"
+
+
+class SupportAction(BaseModel):
+    """One SQL write the support agent wants to make. Runs only after the admin confirms."""
+    db: str  # "republic" | "redefine"
+    sql: str
+    reason: str
+    rows: int = 0  # rows affected in the dry run
+    result: str = ""  # empty until executed
 
 
 class SupportDraft(BaseModel):
@@ -365,6 +375,14 @@ class SupportDraft(BaseModel):
     can_answer: bool
     draft_reply: str
     decision_id: str = ""
+    findings: str = ""  # what the agent found, for the admin
+    actions: list[SupportAction] = []
+    instructions: list[str] = []  # admin's rewrite instructions so far
+    request: str = ""  # what the agent was given: the email, its thread and the first lookup
+    run_id: str = ""  # agent run in run_logs
+
+    def pending_actions(self) -> list[SupportAction]:
+        return [a for a in self.actions if not a.result]
 
 
 class EditorialItem(BaseModel):

@@ -44,6 +44,7 @@ from backend.interact.helpers import (
     invoice_admin_data,
     msg,
     prev_month,
+    recent_months,
     respond,
     side_msg,
 )
@@ -82,7 +83,7 @@ class MenuAction:
 
 MENU_ACTIONS = (
     MenuAction("contract", "Подписать договор для выплат",
-               "пришлю документ за прошлый месяц на подпись", "sign_doc"),
+               "пришлю один документ на подпись — за все неоплаченные месяцы сразу", "sign_doc"),
     MenuAction("update", "Обновить мои платежные данные",
                "попрошу новые реквизиты и покажу, что изменилось", "update_payment_data"),
     MenuAction("editor", "Настроить, за кого я получаю деньги",
@@ -250,11 +251,12 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if not contractor:
             return self._not_a_contractor()
-        month = prev_month()
-        admin_ids = ctx.get("admin_ids", [])
-        return (self._deliver_existing_invoice(contractor, month, admin_ids)
-                or self._start_invoice_flow(contractor, month, {})
-                or self._no_publications(month))
+        if ctx.get("progress"):
+            ctx["progress"].emit("find_unpaid", "Ищу неоплаченные публикации")
+        invoices = self._own_invoices(contractor)
+        return (self._start_invoice_flow(contractor, invoices, {})
+                or self._deliver_open_invoice(contractor, invoices, ctx.get("admin_ids", []))
+                or self._no_publications())
 
     def amount_input(self, payload: Payload, ctx: InteractContext) -> dict:
         fsm_data = ctx.get("fsm_data", {})
@@ -269,7 +271,7 @@ class ContractorHandlers:
                 f"Если публикации посчитаны неверно — я передам ваше сообщение {ADMIN_TELEGRAM_TAG}.",
                 keyboard=[_ASK_ADMIN_ROW],
             )], fsm_data={**fsm_data, "pending_question": text})
-        return self._generate_contractor_invoice(contractor, fsm_data.get("invoice_month"), amount, ctx)
+        return self._generate_contractor_invoice(contractor, fsm_data["invoice_months"], amount, ctx)
 
     def update_payment_data(self, _payload: Payload, ctx: InteractContext) -> dict:
         contractor, _ = self._get_contractor(ctx["user_id"])
@@ -453,21 +455,32 @@ class ContractorHandlers:
                    "3. Зарубежный контрагент (хочу получать в евро)\n\n"
                    "Отправьте цифру (1, 2 или 3).")
 
-    def _no_publications(self, month):
-        return respond([msg(f"Публикаций за {month} не найдено.\n"
+    def _no_publications(self):
+        return respond([msg("Неоплаченных публикаций не найдено.\n"
                            f"Если это ошибка — напишите об этом сюда, я передам {ADMIN_TELEGRAM_TAG}.")])
 
-    def _start_invoice_flow(self, contractor, month, fsm_data):
-        data = InvoiceService().prepare_new_data(contractor, month)
+    def _own_invoices(self, contractor):
+        return [i for i in load_invoices() if i.contractor_id == contractor.id]
+
+    def _start_invoice_flow(self, contractor, invoices, fsm_data):
+        """One amount and one document for every recent month not invoiced yet."""
+        data = InvoiceService().prepare_unpaid(contractor, recent_months(), invoices)
         if not data:
             return None
         new_data = {**fsm_data, "invoice_contractor_id": contractor.id,
-                    "invoice_month": month, "invoice_article_ids": data.article_ids,
+                    "invoice_months": data.months, "invoice_article_ids": data.article_ids,
                     "invoice_default_amount": data.default_amount}
         return respond([msg(data={"type": DT.INVOICE_PROMPT, "pub_word": data.pub_word,
-                                  "month": month, "explanation": data.explanation,
+                                  "month": ", ".join(data.months), "explanation": data.explanation,
                                   "default_amount": data.default_amount})],
                        fsm_state="waiting_amount", fsm_data=new_data)
+
+    def _deliver_open_invoice(self, contractor, invoices, admin_ids):
+        """Everything is invoiced: resend the latest recent document that is still waiting for a signature."""
+        recent = recent_months()
+        waiting = [i.month for i in invoices
+                   if i.month in recent and i.status in (InvoiceStatus.DRAFT, InvoiceStatus.SENT)]
+        return self._deliver_existing_invoice(contractor, max(waiting), admin_ids) if waiting else None
 
     def _deliver_existing_invoice(self, contractor, month, admin_ids):
         result = InvoiceService().resolve_existing(contractor, month)
@@ -645,14 +658,13 @@ class ContractorHandlers:
         })
 
     def _try_invoice_after_registration(self, contractor, messages, sides):
-        month = prev_month()
-        invoice_result = self._start_invoice_flow(contractor, month, {})
+        invoice_result = self._start_invoice_flow(contractor, self._own_invoices(contractor), {})
         if invoice_result:
             messages.extend(invoice_result["messages"])
             return respond(messages, side_messages=sides,
                           fsm_state=invoice_result.get("fsm_state"),
                           fsm_data=invoice_result.get("fsm_data"))
-        messages.append(self._no_publications(month)["messages"][0])
+        messages.append(self._no_publications()["messages"][0])
         return respond(messages, side_messages=sides, fsm_state=None)
 
     def _bind_contractor(self, contractor, ctx):
@@ -690,18 +702,21 @@ class ContractorHandlers:
             return None
         return Decimal(re.sub(r"\s", "", number.group(1)) + (number.group(2) or "").replace(",", "."))
 
-    def _generate_contractor_invoice(self, contractor, month, amount, ctx):
+    def _generate_contractor_invoice(self, contractor, months, amount, ctx):
+        """One document for all `months`; in the invoices sheet it is the row of the last one."""
         if ctx.get("progress"):
             ctx["progress"].emit("generate_invoice", f"Генерирую документ для {contractor.display_name}")
-        articles = RepublicGateway().fetch_articles(contractor, month)
+        republic = RepublicGateway()
+        articles = [a for m in months for a in republic.fetch_articles(contractor, m)]
         try:
-            result = GenerateInvoice().create_and_save(contractor, month, amount, articles)
+            result = GenerateInvoice().create_and_save(contractor, months[-1], amount, articles)
         except Exception as e:
             logger.exception("Generate failed for %s", contractor.display_name)
             return respond([msg(f"Ошибка генерации: {e}")], fsm_state=None)
-        return self._format_contractor_invoice(result, contractor, month, ctx.get("admin_ids", []))
+        return self._format_contractor_invoice(result, contractor, months, ctx.get("admin_ids", []))
 
-    def _format_contractor_invoice(self, result, contractor, month, admin_ids):
+    def _format_contractor_invoice(self, result, contractor, months, admin_ids):
+        month = months[-1]
         invoice = result.invoice
         pdf = result.pdf_bytes
         filename = f"{contractor.display_name}+Unsigned.pdf"
@@ -711,12 +726,12 @@ class ContractorHandlers:
                                      "Ваша проформа. Пожалуйста, подпишите и отправьте обратно в этот чат."))
             update_invoice_status(invoice.contractor_id, month, InvoiceStatus.SENT)
             return respond(messages, fsm_state=None)
-        return self._format_rub_invoice(contractor, invoice, month, pdf, filename, messages, admin_ids)
+        return self._format_rub_invoice(contractor, invoice, ", ".join(months), pdf, filename, messages, admin_ids)
 
-    def _format_rub_invoice(self, contractor, invoice, month, pdf, filename, messages, admin_ids):  # noqa: PLR0913
+    def _format_rub_invoice(self, contractor, invoice, period, pdf, filename, messages, admin_ids):  # noqa: PLR0913
         messages.append(file_msg(pdf, filename, "Ваш счёт-оферта. Скоро пришлю ссылку на Легиум."))
         sides = [side_msg(
-            admin_id, data=invoice_admin_data(contractor, month, invoice.amount),
+            admin_id, data=invoice_admin_data(contractor, period, invoice.amount),
             file=(pdf, filename),
             track={"type": SideMessageTrackType.ADMIN_REPLY,
                    "contractor_telegram": contractor.telegram or "",

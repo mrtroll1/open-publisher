@@ -40,6 +40,10 @@ def resolve_amount(
     return amount, f"Сумма: {_fmt(amount)}{sym}"
 
 
+def fmt_money(amount: int, contractor: Contractor) -> str:
+    return f"{_fmt(amount)}{'€' if contractor.currency == Currency.EUR else '₽'}"
+
+
 def _fmt(v: int) -> str:
     return f"{v:_}".replace("_", " ")
 

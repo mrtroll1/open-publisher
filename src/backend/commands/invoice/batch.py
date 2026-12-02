@@ -47,13 +47,16 @@ class GenerateBatchInvoices:
         on_progress: callable | None = None,
     ) -> BatchResult:
         """Generate invoices for all contractors that have a budget entry and no existing invoice."""
-        to_generate = self._pending_contractors(contractors, month)
+        invoices = load_invoices()
+        to_generate = self._pending_contractors(contractors, month, invoices)
+        # A document for several months is the row of its last month: its articles are billed in the earlier ones too
+        billed = {(inv.contractor_id, article_id) for inv in invoices for article_id in inv.article_ids}
         result = BatchResult(total=len(to_generate))
         done = 0
 
         for contractor, amount_int in to_generate:
             try:
-                self._generate_one(contractor, month, amount_int, result, debug=debug)
+                self._generate_one(contractor, month, amount_int, result, billed, debug=debug)
             finally:
                 done += 1
                 if on_progress:
@@ -63,10 +66,10 @@ class GenerateBatchInvoices:
 
     @staticmethod
     def _pending_contractors(
-        contractors: list[Contractor], month: str,
+        contractors: list[Contractor], month: str, invoices: list[Invoice],
     ) -> list[tuple[Contractor, int]]:
         """Filter to contractors that need invoices this month."""
-        already_generated = {inv.contractor_id for inv in load_invoices(month)}
+        already_generated = {inv.contractor_id for inv in invoices if inv.month == month}
         budget_amounts = load_all_amounts(month)
         if not budget_amounts:
             raise ValueError(f"Бюджетная таблица за {month} не найдена. Сначала выполните /budget.")
@@ -85,15 +88,18 @@ class GenerateBatchInvoices:
                 pending.append((contractor, amount_int))
         return pending
 
-    def _generate_one(
+    def _generate_one(  # noqa: PLR0913
         self, contractor: Contractor, month: str, amount_int: int,
-        result: BatchResult, *, debug: bool,
+        result: BatchResult, billed: set[tuple[str, str]], *, debug: bool,
     ) -> None:
         """Generate a single invoice, updating result in place."""
         try:
             articles = self._content.fetch_articles(contractor, month)
         except Exception as e:
             result.errors.append(f"{contractor.display_name}: ошибка API ({e})")
+            return
+        if any((contractor.id, a.article_id) in billed for a in articles):
+            result.errors.append(f"{contractor.display_name}: публикации за {month} уже вошли в другой счёт")
             return
 
         try:

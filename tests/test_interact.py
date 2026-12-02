@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from backend.interact import handle
 from backend.interact.contractor import ContractorHandlers
 from backend.interact.helpers import InteractContext
@@ -339,18 +341,18 @@ def test_sign_doc_non_contractor_rejects(*_):
     assert not _has_keyboard(result)
 
 
+@patch("backend.interact.contractor.load_invoices", return_value=[])
 @patch("backend.interact.contractor.InvoiceService")
 @patch("backend.interact.contractor.load_all_contractors", return_value=[])
 @patch("backend.interact.contractor.find_contractor_by_telegram_id")
-def test_sign_doc_no_invoice_no_publications(mock_find, _, mock_svc_cls):
+def test_sign_doc_no_invoice_no_publications(mock_find, _, mock_svc_cls, __):
     mock_find.return_value = _make_contractor()
-    svc = mock_svc_cls.return_value
-    svc.resolve_existing.return_value = None
-    svc.prepare_new_data.return_value = None
+    mock_svc_cls.return_value.prepare_unpaid.return_value = None
 
     result = handle("sign_doc", {}, {"user_id": 42})
 
-    assert len(result["messages"]) >= 1
+    assert "не найдено" in result["messages"][0]["text"]
+    assert "fsm_state" not in result
 
 
 # ── Amount input ─────────────────────────────────────────────────────
@@ -379,7 +381,7 @@ def test_amount_input_ok_generates_invoice(mock_find, _, mock_gw, mock_gen, mock
     mock_gen.return_value.create_and_save.return_value = mock_result
 
     ctx = {"user_id": 1, "fsm_data": {
-        "invoice_contractor_id": "c1", "invoice_month": "2025-02",
+        "invoice_contractor_id": "c1", "invoice_months": ["2025-02"],
         "invoice_default_amount": 1000}}
     result = handle("amount_input", {"text": "ок"}, ctx)
 
@@ -646,14 +648,13 @@ def test_dup_callback_already_linked_rejects(mock_find, *_):
 # ── Menu callback ────────────────────────────────────────────────────
 
 
+@patch("backend.interact.contractor.load_invoices", return_value=[])
 @patch("backend.interact.contractor.InvoiceService")
 @patch("backend.interact.contractor.load_all_contractors", return_value=[])
 @patch("backend.interact.contractor.find_contractor_by_telegram_id")
-def test_menu_callback_contract(mock_find, _, mock_svc_cls):
+def test_menu_callback_contract(mock_find, _, mock_svc_cls, __):
     mock_find.return_value = _make_contractor()
-    svc = mock_svc_cls.return_value
-    svc.resolve_existing.return_value = None
-    svc.prepare_new_data.return_value = None
+    mock_svc_cls.return_value.prepare_unpaid.return_value = None
 
     result = handle("menu_callback", {"callback_data": "menu:contract"}, {"user_id": 42})
 
@@ -907,6 +908,65 @@ def test_admin_upload_statement_no_file():
     result = handle("admin_upload_statement", {"rate": "3.5"}, {"user_id": 1})
 
     assert len(result["messages"]) == 1
+
+
+@patch("backend.interact.admin.create_parse_bank_statement")
+@patch("backend.interact.admin.ExchangeRateGateway")
+def test_admin_upload_statement_without_rate_takes_the_current_one(mock_rate, mock_parse):
+    mock_rate.return_value.fetch_eur_rub_rate.return_value = 92.531
+    mock_parse.return_value.execute.return_value = []
+
+    result = handle("admin_upload_statement", {"file_b64": "dGVzdA==", "rate": ""}, {"user_id": 1})
+
+    assert mock_parse.return_value.execute.call_args.args[1] == 92.531
+    assert "92.53" in result["messages"][0]["text"]
+    assert result["messages"][1]["data"]["count"] == 0
+
+
+@patch("backend.interact.admin.create_parse_bank_statement")
+@patch("backend.interact.admin.ExchangeRateGateway")
+def test_admin_upload_statement_given_rate_wins(mock_rate, mock_parse):
+    mock_parse.return_value.execute.return_value = []
+
+    handle("admin_upload_statement", {"file_b64": "dGVzdA==", "rate": "90"}, {"user_id": 1})
+
+    assert mock_parse.return_value.execute.call_args.args[1] == 90.0
+    mock_rate.return_value.fetch_eur_rub_rate.assert_not_called()
+
+
+@patch("backend.interact.admin.create_parse_bank_statement")
+@patch("backend.interact.admin.ExchangeRateGateway")
+def test_admin_upload_statement_rate_unavailable_uploads_nothing(mock_rate, mock_parse):
+    mock_rate.return_value.fetch_eur_rub_rate.side_effect = ValueError("RUB rate missing")
+
+    result = handle("admin_upload_statement", {"file_b64": "dGVzdA==", "rate": ""}, {"user_id": 1})
+
+    mock_parse.return_value.execute.assert_not_called()
+    assert "/upload_to_airtable" in result["messages"][0]["text"]
+
+
+# ── Admin: optional [YYYY-MM], previous month by default ─────────────
+
+
+@patch("backend.interact.admin.prev_month", return_value="2026-11")
+@patch("backend.interact.admin.load_all_amounts", return_value={})
+@patch("backend.interact.admin.load_all_contractors", return_value=[])
+@patch("backend.interact.admin.create_generate_batch_invoices")
+@patch("backend.interact.admin.load_invoices", return_value=[])
+@pytest.mark.parametrize(("text", "month"), [("", "2026-11"), ("2026-09", "2026-09"), ("debug 2026-09", "2026-09")])
+def test_admin_month_commands_take_an_optional_month(mock_invoices, mock_batch, _c, mock_budget, _prev, text, month):
+    mock_batch.return_value.execute.return_value = MagicMock(total=0)
+
+    batch = handle("admin_batch_generate", {"text": text}, {"user_id": 1})
+    send_global = handle("admin_send_global", {"text": text}, {"user_id": 1})
+    send_legium = handle("admin_send_legium", {"text": text}, {"user_id": 1})
+    orphans = handle("admin_orphans", {"text": text}, {"user_id": 1})
+
+    assert mock_batch.return_value.execute.call_args.args[1] == month
+    assert [c.args for c in mock_invoices.call_args_list] == [(month,), (month,)]
+    mock_budget.assert_called_once_with(month)
+    for result in (batch, send_global, send_legium, orphans):
+        assert month in result["messages"][0]["text"]
 
 
 def test_admin_upload_statement_invalid_rate():

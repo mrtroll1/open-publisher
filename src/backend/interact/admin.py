@@ -11,6 +11,7 @@ from backend.commands.invoice.generate import GenerateInvoice
 from backend.commands.invoice.prepare import prepare_existing_invoice
 from backend.config import ADMIN_TELEGRAM_TAG
 from backend.infrastructure.gateways.docs_gateway import DocsGateway
+from backend.infrastructure.gateways.exchange_rate_gateway import ExchangeRateGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
 from backend.infrastructure.repositories.sheets.contractor_repo import (
@@ -131,7 +132,7 @@ class AdminHandlers:
     def batch_generate(self, payload: Payload, ctx: InteractContext) -> dict:
         progress = ctx.get("progress")
         debug = "debug" in payload.get("text", "").lower().split()
-        month = prev_month()
+        month = self._month_or_prev(payload)
         if progress:
             progress.emit("batch_start", f"Запускаю генерацию за {month}")
         batch_result = self._run_batch(month, debug, progress)
@@ -141,7 +142,7 @@ class AdminHandlers:
 
     def send_global(self, payload: Payload, _ctx: InteractContext) -> dict:
         debug = "debug" in payload.get("text", "").lower().split()
-        month = prev_month()
+        month = self._month_or_prev(payload)
         invoices = load_invoices(month)
         drafts = [inv for inv in invoices if inv.status == InvoiceStatus.DRAFT and inv.currency == Currency.EUR]
         if not drafts:
@@ -150,15 +151,15 @@ class AdminHandlers:
 
     def send_legium(self, payload: Payload, _ctx: InteractContext) -> dict:
         debug = "debug" in payload.get("text", "").lower().split()
-        month = prev_month()
+        month = self._month_or_prev(payload)
         invoices = load_invoices(month)
         pending = [inv for inv in invoices if inv.legium_link and inv.status == InvoiceStatus.DRAFT]
         if not pending:
             return respond([msg(f"Нет неотправленных ссылок на Легиум за {month}.")])
         return self._send_legium_batch(pending, month, debug)
 
-    def orphans(self, _payload: Payload, _ctx: InteractContext) -> dict:
-        month = prev_month()
+    def orphans(self, payload: Payload, _ctx: InteractContext) -> dict:
+        month = self._month_or_prev(payload)
         contractors = load_all_contractors()
         budget = load_all_amounts(month)
         names = {c.display_name.lower().strip() for c in contractors}
@@ -170,8 +171,10 @@ class AdminHandlers:
     def upload_statement(self, payload: Payload, ctx: InteractContext) -> dict:
         file_b64 = payload.get("file_b64")
         rate_str = payload.get("rate", "")
-        if not file_b64 or not rate_str:
+        if not file_b64:
             return self._upload_usage()
+        if not rate_str:
+            return self._upload_at_current_rate(base64.b64decode(file_b64), ctx.get("progress"))
         try:
             rate = float(rate_str)
         except ValueError:
@@ -297,6 +300,11 @@ class AdminHandlers:
         if len(parts) == 2 and len(parts[1]) >= 6 and parts[1][:4].isdigit() and "-" in parts[1]:
             return parts[0], parts[1]
         return text, prev_month()
+
+    def _month_or_prev(self, payload: Payload) -> str:
+        """Optional [YYYY-MM] among the command arguments; the previous month without it."""
+        tokens = payload.get("text", "").split()
+        return next((t for t in tokens if self._parse_month_arg(t)), prev_month())
 
     def _parse_month_arg(self, text: str) -> str | None:
         token = text.strip()
@@ -488,7 +496,18 @@ class AdminHandlers:
 
     def _upload_usage(self):
         return respond([msg("Прикрепите CSV-файл банковской выписки с подписью:\n"
-                           "/upload_to_airtable <курс EUR→RUB>")])
+                           "/upload_to_airtable [курс EUR→RUB]\n"
+                           "Без курса возьму текущий.")])
+
+    def _upload_at_current_rate(self, file_bytes, progress):
+        try:
+            rate = ExchangeRateGateway().fetch_eur_rub_rate()
+        except Exception as e:
+            logger.exception("Exchange rate fetch failed")
+            return respond([msg(f"Не получил текущий курс: {e}\nУкажите его сами: /upload_to_airtable <курс EUR→RUB>")])
+        result = self._process_statement(file_bytes, rate, progress)
+        result["messages"].insert(0, msg(f"Курс не указан — взял текущий: {rate:.2f} EUR→RUB."))
+        return result
 
     def _process_statement(self, file_bytes, rate, progress):
         tmp_path = self._write_temp_csv(file_bytes)

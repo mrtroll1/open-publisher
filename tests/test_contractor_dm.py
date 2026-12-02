@@ -1,14 +1,17 @@
 """Contractor DM flows — cases taken from real conversations where the bot got stuck or made things up."""
 
+from datetime import date
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from backend.commands.contractor.validate import soft_warnings, validate_fields
+from backend.commands.invoice.service import DeliveryAction, NewInvoiceData
 from backend.interact import handle
 from backend.interact.contractor import ContractorHandlers
-from backend.models import ContractorType, Currency, GlobalContractor, Invoice, InvoiceStatus, RoleCode
+from backend.interact.helpers import recent_months
+from backend.models import ArticleEntry, ContractorType, Currency, GlobalContractor, Invoice, InvoiceStatus, RoleCode
 
 ADMIN = 1
 MOD = "backend.interact.contractor"
@@ -126,7 +129,7 @@ def test_parse_amount(text, expected):
 @patch(f"{MOD}.find_contractor_by_id")
 def test_amount_input_sentence_generates_nothing_and_offers_admin(mock_find, _, mock_gen):
     mock_find.return_value = _contractor()
-    fsm = {"invoice_contractor_id": "c1", "invoice_month": "2026-08", "invoice_default_amount": 1000}
+    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-08"], "invoice_default_amount": 1000}
 
     result = handle("amount_input", {"text": "было 3 публикации, а не 2"}, {"user_id": 42, "fsm_data": fsm})
 
@@ -294,3 +297,104 @@ def test_legium_link_goes_to_the_invoice_awaiting_it(_find, _load, mock_update, 
     handle("admin_legium_reply", {"text": "https://sign.legium.io/new", "contractor_id": "c1"}, {"user_id": ADMIN})
 
     mock_update.assert_called_once_with("c1", "2026-08", "https://sign.legium.io/new", mark_sent=False)
+
+
+# ── Sign doc: one sum and one document for every unpaid month ────────
+
+RECENT = ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+
+
+def test_recent_months_cross_the_year():
+    with patch("backend.interact.helpers.date") as mock_date:
+        mock_date.today.return_value = date(2027, 2, 3)
+
+        assert recent_months(4) == ["2026-10", "2026-11", "2026-12", "2027-01"]
+
+
+@patch(f"{MOD}.recent_months", return_value=RECENT)
+@patch(f"{MOD}.InvoiceService")
+@patch(f"{MOD}.load_invoices")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id")
+def test_sign_doc_asks_one_amount_for_all_unpaid_months(mock_find, _, mock_invoices, mock_svc, __):
+    mock_find.return_value = _global_contractor()
+    own, foreign = _invoice("2026-08", InvoiceStatus.PAID), _invoice("2026-09", InvoiceStatus.PAID)
+    foreign.contractor_id = "c2"
+    mock_invoices.return_value = [own, foreign]
+    mock_svc.return_value.prepare_unpaid.return_value = NewInvoiceData(
+        default_amount=300, explanation="2026-09: 2 публикации — 200€\n2026-11: 1 публикация — 100€\nИтого: 300€",
+        article_ids=["a1", "a2", "a3"], num_articles=3, pub_word="3 публикации", months=["2026-09", "2026-11"])
+
+    result = handle("sign_doc", {}, {"user_id": 42})
+
+    mock_svc.return_value.prepare_unpaid.assert_called_once_with(mock_find.return_value, RECENT, [own])
+    prompt = result["messages"][0]["data"]
+    assert (prompt["month"], prompt["pub_word"], prompt["default_amount"]) == ("2026-09, 2026-11", "3 публикации", 300)
+    assert prompt["explanation"].endswith("Итого: 300€")
+    assert result["fsm_state"] == "waiting_amount"
+    assert result["fsm_data"]["invoice_months"] == ["2026-09", "2026-11"]
+
+
+@patch(f"{MOD}.update_invoice_status")
+@patch(f"{MOD}.GenerateInvoice")
+@patch(f"{MOD}.RepublicGateway")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_id")
+def test_confirmed_amount_becomes_one_document_on_the_last_month(mock_find, _, mock_gw, mock_gen, mock_status):
+    contractor = _global_contractor()
+    mock_find.return_value = contractor
+    mock_gw.return_value.fetch_articles.side_effect = lambda _c, month: [ArticleEntry(article_id=f"a-{month}")]
+    mock_gen.return_value.create_and_save.return_value = MagicMock(pdf_bytes=b"pdf", invoice=_invoice("2026-11", "draft"))
+    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-09", "2026-11"], "invoice_default_amount": 300}
+
+    result = handle("amount_input", {"text": "ок"}, {"user_id": 42, "fsm_data": fsm})
+
+    mock_gen.return_value.create_and_save.assert_called_once_with(
+        contractor, "2026-11", Decimal(300),
+        [ArticleEntry(article_id="a-2026-09"), ArticleEntry(article_id="a-2026-11")])
+    mock_status.assert_called_once_with("c1", "2026-11", InvoiceStatus.SENT)
+    assert [m["filename"] for m in result["messages"] if "filename" in m] == ["Author+Unsigned.pdf"]
+    assert result["fsm_state"] is None
+
+
+@patch(f"{MOD}.GenerateInvoice")
+@patch(f"{MOD}.RepublicGateway")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_id")
+def test_rub_document_for_several_months_tells_the_admin_the_period(mock_find, _, mock_gw, mock_gen):
+    mock_find.return_value = _contractor(ContractorType.SAMOZANYATY)
+    mock_find.return_value.currency = Currency.RUB
+    mock_find.return_value.telegram = "42"
+    mock_gw.return_value.fetch_articles.return_value = []
+    mock_gen.return_value.create_and_save.return_value = MagicMock(pdf_bytes=b"pdf", invoice=MagicMock(amount=30000))
+    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-10", "2026-11"], "invoice_default_amount": 30000}
+
+    result = handle("amount_input", {"text": "30000"}, {"user_id": 42, "fsm_data": fsm, "admin_ids": [ADMIN]})
+
+    caption = result["side_messages"][0]["data"]
+    assert (caption["month"], caption["amount"]) == ("2026-10, 2026-11", 30000)
+
+
+@patch(f"{MOD}.recent_months", return_value=RECENT)
+@patch(f"{MOD}.update_invoice_status")
+@patch(f"{MOD}.InvoiceService")
+@patch(f"{MOD}.load_invoices")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id")
+def test_sign_doc_with_everything_invoiced_resends_the_document_still_unsigned(
+        mock_find, _, mock_invoices, mock_svc, mock_status, __):
+    """The draft is from October and today's previous month is November: it used to answer 'nothing found'."""
+    contractor = _global_contractor()
+    mock_find.return_value = contractor
+    mock_invoices.return_value = [
+        _invoice("2026-03", InvoiceStatus.DRAFT),  # too old to resend
+        _invoice("2026-09", InvoiceStatus.PAID), _invoice("2026-10", InvoiceStatus.DRAFT)]
+    svc = mock_svc.return_value
+    svc.prepare_unpaid.return_value = None
+    svc.resolve_existing.return_value = MagicMock(action=DeliveryAction.SEND_PROFORMA, prepared=MagicMock(pdf_bytes=b"pdf"))
+
+    result = handle("sign_doc", {}, {"user_id": 42})
+
+    svc.resolve_existing.assert_called_once_with(contractor, "2026-10")
+    mock_status.assert_called_once()
+    assert result["messages"][0]["filename"] == "Author+Unsigned.pdf"

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from backend.commands.invoice.prepare import PreparedInvoice, prepare_existing_invoice
-from backend.commands.invoice.resolve_amount import plural_ru, resolve_amount
+from backend.commands.invoice.resolve_amount import fmt_money, plural_ru, resolve_amount
 from backend.config import DRIVE_FOLDER_GLOBAL, DRIVE_FOLDER_RU
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
@@ -34,6 +34,7 @@ class NewInvoiceData:
     article_ids: list[str]
     num_articles: int
     pub_word: str
+    months: list[str]
 
 
 class InvoiceService:
@@ -44,13 +45,35 @@ class InvoiceService:
         action = self._determine_action(contractor, prepared.invoice)
         return ExistingInvoiceResult(prepared=prepared, action=action)
 
-    def prepare_new_data(self, contractor, month):
-        budget_amounts = load_all_amounts(month)
+    def prepare_unpaid(self, contractor, months, invoices):
+        """One sum for every month in `months` whose work is in none of the contractor's `invoices` yet."""
+        unpaid = [data for m in months if (data := self._unbilled_month(contractor, m, invoices))]
+        if len(unpaid) < 2:
+            return unpaid[0] if unpaid else None
+        total = sum(d.default_amount for d in unpaid)
+        lines = [f"{d.months[0]}: {d.pub_word} — {fmt_money(d.default_amount, contractor)}" for d in unpaid]
+        num = sum(d.num_articles for d in unpaid)
+        return NewInvoiceData(
+            default_amount=total, explanation="\n".join([*lines, f"Итого: {fmt_money(total, contractor)}"]),
+            article_ids=[a for d in unpaid for a in d.article_ids],
+            num_articles=num, pub_word=self._pub_word(num), months=[d.months[0] for d in unpaid],
+        )
+
+    def _unbilled_month(self, contractor, month, invoices):
+        """A month is billed by its own invoice or by a later one that lists its articles (one document, several months)."""
+        if any(i.month == month for i in invoices):
+            return None
         articles = RepublicGateway().fetch_articles(contractor, month)
-        default_amount, explanation = resolve_amount(budget_amounts, contractor, len(articles))
+        if articles:
+            billed = {a for i in invoices for a in i.article_ids}
+            if any(a.article_id in billed for a in articles):
+                return None
+        elif any(i.month > month for i in invoices):
+            return None
+        default_amount, explanation = resolve_amount(load_all_amounts(month), contractor, len(articles))
         if not default_amount:
             return None
-        return self._build_new_data(articles, default_amount, explanation)
+        return self._build_new_data(articles, default_amount, explanation, month)
 
     def folder_path(self, contractor, month):
         if isinstance(contractor, GlobalContractor):
@@ -69,11 +92,12 @@ class InvoiceService:
             return DeliveryAction.SEND_RUB_DRAFT
         return DeliveryAction.RUB_ALREADY_SENT
 
-    def _build_new_data(self, articles, default_amount, explanation):
-        num = len(articles)
-        pub_word = plural_ru(num, "публикация", "публикации", "публикаций") if num else "0 публикаций"
+    def _build_new_data(self, articles, default_amount, explanation, month):
         return NewInvoiceData(
             default_amount=default_amount, explanation=explanation,
             article_ids=[a.article_id for a in articles],
-            num_articles=num, pub_word=pub_word,
+            num_articles=len(articles), pub_word=self._pub_word(len(articles)), months=[month],
         )
+
+    def _pub_word(self, num):
+        return plural_ru(num, "публикация", "публикации", "публикаций") if num else "0 публикаций"

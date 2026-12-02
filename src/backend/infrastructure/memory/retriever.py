@@ -1,6 +1,12 @@
+import logging
+import threading
+import time
+
 from backend.config import SUBSCRIPTION_SERVICE_URL
 from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
 from backend.infrastructure.repositories.postgres import DbGateway
+
+logger = logging.getLogger(__name__)
 
 
 def _format_entries(entries: list[dict]) -> str:
@@ -95,11 +101,30 @@ class KnowledgeRetriever:
         return self.store(text, domain, "admin_teach", tier=tier, visibility=visibility)
 
     def embed_missing(self) -> int:
-        """Embed entries whose content a migration wrote or rewrote (embedding IS NULL)."""
-        entries = self._db.list_unembedded()
-        for entry in entries:
-            self._db.set_embedding(entry["id"], self._embed.embed_one(entry["content"]))
-        return len(entries)
+        """Embed entries a migration wrote or rewrote (embedding IS NULL). Returns how many are left."""
+        left = 0
+        for entry in self._db.list_unembedded():
+            try:
+                self._db.set_embedding(entry["id"], self._embed.embed_one(entry["content"]))
+            except Exception:
+                logger.exception("Could not embed knowledge entry %s", entry["id"])
+                left += 1
+        return left
+
+    def embed_missing_in_background(self, retry_seconds: float = 600) -> threading.Thread:
+        """Startup never waits for the embedding service: retry until nothing is left."""
+        def run():
+            while True:
+                try:
+                    if not self.embed_missing():
+                        return
+                except Exception:
+                    logger.exception("Could not list knowledge entries to embed")
+                time.sleep(retry_seconds)
+
+        thread = threading.Thread(target=run, daemon=True, name="embed-missing")
+        thread.start()
+        return thread
 
     def get_user_context(self, user_id: str) -> str:
         user = self._db.get_user(user_id)

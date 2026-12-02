@@ -269,7 +269,7 @@ def _create_inbox_workflow(llm, db, retriever, genai, query_gateways) -> InboxWo
 def create_brain() -> BrainComponents:
     """Wire up Brain with all tools. Returns shared components."""
     db, llm, embed, retriever, memory = _create_infrastructure()
-    retriever.embed_missing()
+    retriever.embed_missing_in_background()
     query_gateways = create_query_gateways()
     genai = _create_genai_instances(llm, db, embed, retriever)
     query_db_map = _create_query_db_map(llm, query_gateways, db)

@@ -1,5 +1,6 @@
 """Knowledge base: where taught facts land, what gets overwritten, what reaches the prompt."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from conftest import FakeDb, make_tool
@@ -157,9 +158,44 @@ def test_embed_missing_fills_entries_rewritten_by_migration():
     retriever, db = _retriever()
     db.list_unembedded.return_value = [{"id": "a", "content": "xx"}, {"id": "b", "content": "yyy"}]
 
-    assert retriever.embed_missing() == 2
+    assert retriever.embed_missing() == 0
     db.set_embedding.assert_any_call("a", [0.1])
     db.set_embedding.assert_any_call("b", [0.1])
+
+
+def test_one_failed_embedding_does_not_stop_the_rest():
+    retriever, db = _retriever()
+    db.list_unembedded.return_value = [{"id": "a", "content": "xx"}, {"id": "b", "content": "yyy"}]
+    retriever._embed = MagicMock()
+    retriever._embed.embed_one.side_effect = [RuntimeError("402 payment required"), [0.2]]
+
+    assert retriever.embed_missing() == 1
+    db.set_embedding.assert_called_once_with("b", [0.2])
+
+
+def test_failing_embedding_service_does_not_break_startup_and_is_retried():
+    retriever, db = _retriever()
+    db.list_unembedded.side_effect = [
+        RuntimeError("db hiccup"),
+        [{"id": "a", "content": "xx"}],  # embedding fails
+        [{"id": "a", "content": "xx"}],  # embedding works
+    ]
+    retriever._embed = MagicMock()
+    retriever._embed.embed_one.side_effect = [RuntimeError("429"), [0.3]]
+
+    thread = retriever.embed_missing_in_background(retry_seconds=0)  # must not raise
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert thread.daemon
+    db.set_embedding.assert_called_once_with("a", [0.3])
+
+
+def test_create_brain_embeds_in_background_only():
+    wiring = (Path(__file__).parent.parent / "src" / "backend" / "wiring.py").read_text()
+
+    assert "retriever.embed_missing_in_background()" in wiring
+    assert "retriever.embed_missing()" not in wiring
 
 
 # ── Classification ───────────────────────────────────────────────────

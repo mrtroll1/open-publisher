@@ -48,6 +48,7 @@ def make_web_scrape_tool() -> Tool:
         },
         fn=fn,
         permissions={},
+        examples=["прочитай https://example.com/article и перескажи"],
         nl_routable=False,
         conversational=True,
     )

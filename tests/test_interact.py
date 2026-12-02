@@ -674,7 +674,7 @@ def test_menu_callback_update(mock_find, *_):
 @patch("backend.interact.contractor.load_all_contractors", return_value=[])
 @patch("backend.interact.contractor.find_contractor_by_telegram_id")
 def test_menu_callback_editor(mock_find, *_):
-    mock_find.return_value = _make_contractor()
+    mock_find.return_value = _make_contractor(role_code=RoleCode.REDAKTOR)
 
     result = handle("menu_callback", {"callback_data": "menu:editor"}, {"user_id": 42})
 

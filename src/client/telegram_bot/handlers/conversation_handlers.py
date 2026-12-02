@@ -7,25 +7,12 @@ import logging
 from aiogram import types
 from aiogram.fsm.context import FSMContext
 
-from telegram_bot import backend_client, replies
+from telegram_bot import backend_client, commands, replies
+from telegram_bot.bot_helpers import is_admin
+from telegram_bot.commands import ADMIN, Command
 from telegram_bot.handler_utils import ThinkingMessage, _kedit_pending, _save_turn, _send, _send_html
 
 logger = logging.getLogger(__name__)
-
-# All commands available for admin /nl classification
-_ADMIN_NL_DESCRIPTIONS: dict[str, str] = {
-    "health": "Проверка доступности сайтов и подов",
-    "support": "Любой вопрос о продукте, сайте, функциях, настройках, подписке или техподдержке",
-    "articles": "Статьи контрагента за месяц",
-    "lookup": "Информация о контрагенте (автор/редактор/корректор/...)",
-    "generate": "Сгенерировать документ для контрагента",
-    "generate_invoices": "Сгенерировать счета для всех контрагентов",
-    "send_global_invoices": "Отправить глобальные счета контрагентам в Telegram",
-    "send_legium_links": "Отправить ссылки на Легиум контрагентам в Telegram",
-    "orphan_contractors": "Показать несовпадения между бюджетом и контрагентами",
-    "budget": "Расчёт бюджета",
-    "code": "Запустить Claude Code для ответов, требующих посмотреть или изменить код",
-}
 
 __all__ = [
     "_handle_nl_reply",
@@ -98,6 +85,7 @@ async def stream_with_thinking(message, thinking, **kwargs):
     result = await backend_client.process_stream(
         environment_id=str(message.chat.id),
         user_id=str(message.from_user.id),
+        commands=commands.menu(is_admin=is_admin(message.from_user.id)),
         on_progress=_on_progress, **kwargs)
     return thinking, result
 
@@ -127,6 +115,8 @@ async def _send_nl_reply(
         await message.answer("Не удалось ответить.")
 
 
+@Command("nl", ADMIN, "Запрос ассистенту обычным текстом (то же, что сообщение без команды)",
+         returns="ответ ассистента", usage="<текст>", example="/nl сколько статей вышло в ноябре?")
 async def cmd_nl(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -155,6 +145,7 @@ async def dispatch_nl_result(message, text, result, thinking):
     await _send_html(message, text_result)
 
 
+@Command("user", ADMIN, "Список пользователей бота", returns="имя, роль, Telegram ID и email каждого")
 async def cmd_users(message: types.Message, _state: FSMContext) -> None:
     try:
         users = await backend_client.list_users()
@@ -176,6 +167,9 @@ async def cmd_users(message: types.Message, _state: FSMContext) -> None:
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
+@Command("user_create", ADMIN, "Добавить или обновить пользователя по описанию",
+         returns="подтверждение с именем и ролью",
+         usage="<описание>", example="/user_create Маша Иванова, telegram 123456789, редактор")
 async def cmd_user(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -208,6 +202,9 @@ async def cmd_user(message: types.Message, _state: FSMContext) -> None:
     )
 
 
+@Command("teach", ADMIN, "Запомнить новое знание",
+         returns="подтверждение с доменом и уровнем записи",
+         usage="<текст>", example="/teach подписка стоит 15 евро в месяц")
 async def cmd_teach(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -258,6 +255,9 @@ def _format_knowledge_group(tier_name, domain_name, items, template) -> list[str
     return lines
 
 
+@Command("knowledge", ADMIN, "Список записей базы знаний (-v — с текстом)",
+         returns="записи с id, сгруппированные по уровню и домену",
+         usage="[-v] [домен] [уровень]", example="/knowledge -v tech_support specific")
 async def cmd_knowledge(message: types.Message, _state: FSMContext) -> None:
     parts = message.text.split()[1:]
     verbose = "-v" in parts
@@ -281,6 +281,8 @@ async def cmd_knowledge(message: types.Message, _state: FSMContext) -> None:
     await _send(message, "\n".join(lines).rstrip(), parse_mode="HTML")
 
 
+@Command("forget", ADMIN, "Удалить запись базы знаний",
+         returns="подтверждение", usage="<id>", example="/forget 7b85da98-932a-42c3-ada5-fa94a2c34a44")
 async def cmd_forget(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -300,6 +302,9 @@ async def cmd_forget(message: types.Message, _state: FSMContext) -> None:
     await message.answer(replies.knowledge.forget_done)
 
 
+@Command("kedit", ADMIN, "Редактировать запись базы знаний",
+         returns="текущий текст записи; ответьте на него новым текстом",
+         usage="<id>", example="/kedit 7b85da98-932a-42c3-ada5-fa94a2c34a44")
 async def cmd_kedit(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -353,6 +358,9 @@ async def handle_kedit_reply(message: types.Message) -> bool:
     return True
 
 
+@Command("ksearch", ADMIN, "Смысловой поиск по базе знаний",
+         returns="найденные записи с id и степенью сходства",
+         usage="<запрос>", example="/ksearch отмена подписки")
 async def cmd_ksearch(message: types.Message, _state: FSMContext) -> None:
     """Semantic search over knowledge entries."""
     args = message.text.split(maxsplit=1)
@@ -417,6 +425,9 @@ async def _show_env_list(message):
     await _send(message, "\n\n".join(lines), parse_mode="HTML")
 
 
+@Command("env", ADMIN, "Окружения: список или детали одного",
+         returns="описание, привязанные чаты и system_context",
+         usage="[имя]", example="/env editorial_group")
 async def cmd_env(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     name = args[1].strip() if len(args) > 1 and args[1].strip() else None
@@ -433,6 +444,9 @@ def _parse_env_value(value: str):
     return value
 
 
+@Command("env_edit", ADMIN, "Изменить поле окружения: description, system_context или telegram_handle",
+         returns="подтверждение", usage="<имя> <поле> <значение>",
+         example="/env_edit editorial_group description Чат редакции")
 async def cmd_env_edit(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=3)
     if len(args) < 4 or args[2].strip() not in _ENV_EDITABLE_FIELDS:
@@ -446,6 +460,8 @@ async def cmd_env_edit(message: types.Message, _state: FSMContext) -> None:
     await message.answer(replies.env.updated.format(name=name, field=field))
 
 
+@Command("env_bind", ADMIN, "Привязать этот чат к окружению",
+         returns="подтверждение", usage="<имя>", example="/env_bind editorial_group", group=ADMIN)
 async def cmd_env_bind(message: types.Message, _state: FSMContext) -> None:
     """Bind current chat to environment: /env_bind <name>"""
     args = message.text.split(maxsplit=1)
@@ -463,6 +479,8 @@ async def cmd_env_bind(message: types.Message, _state: FSMContext) -> None:
     await message.answer(replies.env.bound.format(name=name))
 
 
+@Command("env_create", ADMIN, "Создать окружение",
+         returns="подтверждение", usage="<имя> <описание>", example="/env_create ceo_group Чат директоров")
 async def cmd_env_create(message: types.Message, _state: FSMContext) -> None:
     """Create environment: /env_create <name> <description>"""
     args = message.text.split(maxsplit=2)
@@ -475,12 +493,15 @@ async def cmd_env_create(message: types.Message, _state: FSMContext) -> None:
     await message.answer(replies.env.created.format(name=name))
 
 
+@Command("env_unbind", ADMIN, "Отвязать этот чат от окружения", returns="подтверждение", group=ADMIN)
 async def cmd_env_unbind(message: types.Message, _state: FSMContext) -> None:
     """Unbind current chat from its environment: /env_unbind"""
     await backend_client.unbind_environment(message.chat.id)
     await message.answer(replies.env.unbound)
 
 
+@Command("perm", ADMIN, "Права доступа к инструментам ассистента по окружениям и ролям",
+         returns="для каждого инструмента — окружения и роли", usage="[инструмент]", example="/perm budget")
 async def cmd_perm(message: types.Message, _state: FSMContext) -> None:
     """/perm [tool] — list permissions, optionally filtered by tool name."""
     args = message.text.split(maxsplit=1)

@@ -9,6 +9,13 @@ _DB_DESCRIPTIONS = {
 }
 
 
+_DB_EXAMPLES = {
+    "republic_db": ["сколько статей вышло в ноябре?", "топ-10 статей по комментариям за неделю"],
+    "redefine_db": ["сколько сейчас активных подписчиков?", "сколько платежей прошло вчера?"],
+    "agent_db": ["что ты делал в прошлом запуске?", "сколько записей в базе знаний?"],
+}
+
+
 def _format_query_result(result: dict) -> str:
     rows = result.get("rows", [])
     if not rows:
@@ -37,6 +44,7 @@ def make_query_db_tools(query_db_map: dict) -> list[Tool]:
             },
             fn=_make_query_fn(query_db),
             permissions={},
+            examples=_DB_EXAMPLES.get(db_name, [f"вопрос к данным {db_name}"]),
             nl_routable=False,
             conversational=True,
         )

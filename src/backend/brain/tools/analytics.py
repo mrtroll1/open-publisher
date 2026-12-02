@@ -85,6 +85,7 @@ def make_yandex_metrica_tool(gw: YandexMetricaGateway) -> Tool:
         },
         fn=fn,
         permissions={},
+        examples=["откуда приходит трафик в этом месяце?", "какие статьи читали на прошлой неделе?"],
         nl_routable=False,
         conversational=True,
     )
@@ -132,6 +133,7 @@ def make_cloudflare_tool(gw: CloudflareGateway) -> Tool:
         },
         fn=fn,
         permissions={},
+        examples=["сколько запросов к сайту было вчера?", "из каких стран идут запросы?"],
         nl_routable=False,
         conversational=True,
     )

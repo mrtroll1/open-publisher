@@ -73,6 +73,7 @@ def make_get_invoices_tool() -> Tool:
         fn=fn,
         permissions={},
         slash_command="invoices",
+        examples=["какие счета уже сгенерированы за ноябрь?", "есть ли счёт у Иванова?"],
         nl_routable=False,
         conversational=True,
         nl_param="contractor",

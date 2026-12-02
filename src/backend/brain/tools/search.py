@@ -28,7 +28,7 @@ def make_search_tool(retriever) -> Tool:
         },
         fn=fn,
         permissions={},
-        slash_command="search",
+        slash_command="ksearch",
         examples=["найди информацию про ...", "что мы знаем о ..."],
         nl_routable=True,
         conversational=True,

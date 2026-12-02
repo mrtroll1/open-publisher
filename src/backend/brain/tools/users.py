@@ -76,6 +76,7 @@ def make_user_tool(db: DbGateway, llm) -> Tool:  # noqa: C901
         },
         fn=fn,
         permissions={},
+        examples=["добавь редактора Машу Иванову, telegram 123456789"],
         nl_routable=False,
         conversational=True,
     )

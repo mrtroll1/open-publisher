@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from telegram_bot import backend_client, replies
 from telegram_bot.bot_helpers import bot
+from telegram_bot.commands import ADMIN, ALL, Command
 from telegram_bot.handler_utils import (
     ThinkingMessage,
     _parse_flags,
@@ -36,6 +37,9 @@ __all__ = [
 ]
 
 
+@Command("support", ADMIN, "Вопрос техподдержки: продукт, сайт, подписка, оплата",
+         returns="ответ по базе знаний поддержки (-e — технический, -v — подробный)",
+         usage="[-e] [-v] <вопрос>", example="/support как отменить подписку?", group=ALL)
 async def cmd_support(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -113,6 +117,9 @@ async def _build_rating_keyboard(answer: str, text: str, user_id: int, *, verbos
         return None
 
 
+@Command("code", ADMIN, "Запустить Claude Code по коду Republic и Redefine",
+         returns="ответ Claude Code с кнопками оценки; ответом на него можно продолжить ту же сессию",
+         usage="[-e] [-v] <запрос>", example="/code как нам скрыть лайки?")
 async def cmd_code(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
@@ -144,6 +151,8 @@ async def cmd_code(message: types.Message, _state: FSMContext) -> None:
         await message.answer(replies.admin.code_error)
 
 
+@Command("health", ADMIN, "Проверить доступность сайтов и сервисов",
+         returns="статус каждого сервиса", group=ALL)
 async def cmd_health(message: types.Message, _state: FSMContext) -> None:
     await send_typing(message.chat.id)
     result = await backend_client.command(

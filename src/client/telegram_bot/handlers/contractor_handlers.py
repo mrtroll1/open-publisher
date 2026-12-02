@@ -9,9 +9,11 @@ from aiogram import types
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
-from telegram_bot import backend_client, replies
+from telegram_bot import backend_client, commands
 from telegram_bot.bot_helpers import bot, get_admin_ids, is_admin
-from telegram_bot.handler_utils import ThinkingMessage, send_typing
+from telegram_bot.commands import ALL, COMMANDS, CONTRACTOR, Command
+from telegram_bot.config import BOT_USERNAME
+from telegram_bot.handler_utils import ThinkingMessage, _send, send_typing
 from telegram_bot.renderer import render
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,7 @@ __all__ = [
     "handle_duplicate_callback",
     "handle_editor_source_callback",
     "handle_editor_source_name",
+    "handle_help",
     "handle_linked_menu_callback",
     "handle_manage_redirects",
     "handle_menu",
@@ -101,6 +104,8 @@ async def _interact_callback(callback: CallbackQuery, state: FSMContext,
 
 # ── Commands ─────────────────────────────────────────────────────────
 
+@Command("start", ALL, "Начать работу с ботом",
+         returns="приветствие и кнопка «Я работаю на Republic» — с неё начинается оформление документов")
 async def handle_start(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     user = await backend_client.ensure_user(message.from_user.id)
@@ -121,25 +126,64 @@ async def handle_start_callback(callback: CallbackQuery, state: FSMContext) -> N
     await _interact_callback(callback, state, "start_callback")
 
 
+_BRAIN_ROLES = ("admin", "editor")
+
+
+@Command("menu", ALL, "Что я умею: доступные вам команды и действия",
+         returns="список команд, умения ассистента, подрядчику — ещё и кнопки действий", group=ALL)
 async def handle_menu(message: types.Message, state: FSMContext) -> None:
-    if is_admin(message.from_user.id):
+    admin = is_admin(message.from_user.id)
+    in_group = message.chat.type != "private"
+    caps = await backend_client.capabilities(str(message.chat.id), str(message.from_user.id))
+    parts = [commands.menu(is_admin=admin, in_group=in_group)]
+    if caps["tools"] and (in_group or caps["role"] in _BRAIN_ROLES):
+        how = f"упомяните @{BOT_USERNAME} или ответьте на моё сообщение" if in_group else "просто напишите"
+        parts.append(f"Ассистент — {how} обычным текстом:\n" + "\n".join(t["line"] for t in caps["tools"]))
+    if not admin and not in_group:
+        parts.append("Без команд:\n" + "\n".join(caps["scenarios"]))
+    parts.append("Подробности: /help <команда>")
+    await _send(message, "\n\n".join(parts))
+    if admin:
         await state.clear()
-        await message.answer(replies.menu.admin)
+    elif not in_group:
+        await _interact(message, state, "menu")
+
+
+@Command("help", ALL, "Подробности о команде или умении ассистента; без аргумента — то же, что /menu",
+         returns="параметры, пример и что придёт в ответ", usage="[команда]", example="/help sign_doc", group=ALL)
+async def handle_help(message: types.Message, state: FSMContext) -> None:
+    name = message.text.partition(" ")[2].strip().lstrip("/")
+    if not name:
+        await handle_menu(message, state)
         return
-    await _interact(message, state, "menu")
+    command = COMMANDS.get(name)
+    in_group = message.chat.type != "private"
+    if command and command.allowed(is_admin=is_admin(message.from_user.id), in_group=in_group):
+        await message.answer(commands.help_text(command))
+        return
+    caps = await backend_client.capabilities(str(message.chat.id), str(message.from_user.id))
+    tool = next((t for t in caps["tools"] if t["name"] == name), None)
+    await _send(message, tool["help"] if tool else f"Не знаю «{name}». Список: /menu")
 
 
+@Command("sign_doc", CONTRACTOR, "Подписать договор для выплат за прошлый месяц",
+         returns="документ на подпись: проформа (PDF) или счёт-оферта со ссылкой на Легиум; "
+                 "перед этим — сумма по публикациям, которую можно подтвердить или поправить")
 async def handle_sign_doc(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     await send_typing(message.chat.id)
     await _interact(message, state, "sign_doc")
 
 
+@Command("update_payment_data", CONTRACTOR, "Обновить мои платёжные данные",
+         returns="просьба прислать новые данные в свободной форме, затем — что изменилось")
 async def handle_update_payment_data(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     await _interact(message, state, "update_payment_data")
 
 
+@Command("manage_redirects", CONTRACTOR, "Редакторам: настроить, за каких авторов я получаю деньги",
+         returns="список авторов с кнопками «добавить» и «удалить»")
 async def handle_manage_redirects(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     await send_typing(message.chat.id)

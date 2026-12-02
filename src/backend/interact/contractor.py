@@ -3,6 +3,7 @@
 import base64
 import logging
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import ClassVar
 
@@ -67,6 +68,37 @@ _ASK_ADMIN_ROW = [{"text": f"Передать вопрос {ADMIN_TELEGRAM_TAG}"
 _UPDATE_PROMPT = ("Пришлите сами новые реквизиты в свободной форме — например, "
                   "«IBAN DE00…, BIC XXXXXXXX» или «счёт 4081…, БИК 0445…».\n\n"
                   "Отправьте «отмена» для отмены.")
+
+
+@dataclass(frozen=True)
+class MenuAction:
+    """Кнопка меню подрядчика. Описана один раз — отсюда клавиатура, обработка нажатия, /menu и контекст агента."""
+    key: str  # callback data: menu:<key>
+    label: str  # текст кнопки
+    what: str  # что произойдёт
+    handler: str  # метод ContractorHandlers
+    editors_only: bool = False
+
+
+MENU_ACTIONS = (
+    MenuAction("contract", "Подписать договор для выплат",
+               "пришлю документ за прошлый месяц на подпись", "sign_doc"),
+    MenuAction("update", "Обновить мои платежные данные",
+               "попрошу новые реквизиты и покажу, что изменилось", "update_payment_data"),
+    MenuAction("editor", "Настроить, за кого я получаю деньги",
+               "редакторам: добавить или убрать авторов, за которых приходят деньги", "manage_redirects",
+               editors_only=True),
+    MenuAction("change_type", "Сменить тип контрагента",
+               "самозанятый, ИП или зарубежный контрагент — данные соберу заново", "change_type"),
+)
+
+# Что подрядчик может без команд и кнопок: действие interact → описание для /menu и контекста агента
+SCENARIOS = {
+    "document": "Прислать файл или фото — подписанный PDF сохраню и передам администратору, "
+                "от самозанятого приму как чек",
+    "receipt_link": "Самозанятым: прислать ссылку на чек из «Мой налог» — сохраню к счёту",
+    "dm_text": "Написать вопрос текстом — сам не отвечаю, но передам администратору",
+}
 
 
 def _is_confirm(text: str) -> bool:
@@ -311,19 +343,11 @@ class ContractorHandlers:
         return respond([msg("Неизвестное действие.")])
 
     def menu_callback(self, payload: Payload, ctx: InteractContext) -> dict:
-        action = payload.get("callback_data", "").removeprefix("menu:")
-        contractor, _ = self._get_contractor(ctx["user_id"])
-        if not contractor:
-            return respond([msg("Контрагент не найден.")])
-        if action == "contract":
-            return self.sign_doc(payload, ctx)
-        if action == "update":
-            return respond([msg(_UPDATE_PROMPT)], fsm_state="waiting_update_data")
-        if action == "editor":
-            return self._show_editor_sources(contractor)
-        if action == "change_type":
-            return self.change_type(payload, ctx)
-        return respond([msg("Неизвестное действие.")])
+        key = payload.get("callback_data", "").removeprefix("menu:")
+        action = next((a for a in MENU_ACTIONS if a.key == key), None)
+        if not action:
+            return respond([msg("Неизвестное действие.")])
+        return getattr(self, action.handler)(payload, ctx)
 
     def change_type(self, _payload: Payload, ctx: InteractContext) -> dict:
         """Start type change flow."""
@@ -391,14 +415,9 @@ class ContractorHandlers:
         )])
 
     def _menu_keyboard(self, contractor):
-        rows = [
-            [{"text": "Подписать договор для выплат", "data": "menu:contract"}],
-            [{"text": "Обновить мои платежные данные", "data": "menu:update"}],
-        ]
-        if contractor.role_code == RoleCode.REDAKTOR:
-            rows.append([{"text": "Настроить, за кого я получаю деньги", "data": "menu:editor"}])
-        rows.append([{"text": "Сменить тип контрагента", "data": "menu:change_type"}])
-        return rows
+        is_editor = contractor.role_code == RoleCode.REDAKTOR
+        return [[{"text": a.label, "data": f"menu:{a.key}"}]
+                for a in MENU_ACTIONS if is_editor or not a.editors_only]
 
     def _menu_response(self, contractor):
         return respond(

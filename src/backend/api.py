@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.responses import StreamingResponse
 
+from backend.brain import capabilities
 from backend.brain.tool import TOOLS, ToolContext
 from backend.commands.env_summarize import EnvSummarize
 from backend.commands.scrape_channels import ScrapeChannels
@@ -105,7 +106,7 @@ def _editorial_dict(e) -> dict:
 # --- Process kwargs helper ---
 
 def _process_kwargs(req) -> dict:
-    kwargs = {}
+    kwargs = {"commands": req.commands}
     if req.chat_id is not None:
         kwargs["chat_id"] = req.chat_id
     if req.reply_to_message_id is not None:
@@ -134,6 +135,7 @@ class ProcessRequest(BaseModel):
     chat_id: int | None = None
     reply_to_message_id: int | None = None
     reply_to_text: str = ""
+    commands: str = ""
 
 class CommandRequest(BaseModel):
     command: str
@@ -227,6 +229,11 @@ def process_stream(req: ProcessRequest):
 def command(req: CommandRequest) -> BrainResponse:
     result = brain.process_command(req.command, req.args, req.environment_id, req.user_id)
     return BrainResponse(result=result)
+
+
+@app.get("/capabilities")
+def get_capabilities(environment_id: str, user_id: str) -> BrainResponse:
+    return BrainResponse(result=capabilities.for_bot(brain.authorizer.authorize(environment_id, user_id)))
 
 
 # --- Inbox endpoints ---

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from backend.brain import capabilities
 from backend.brain.authorizer import AuthContext
 from backend.brain.context import (
     build_conversation_context,
@@ -79,9 +80,11 @@ def conversation_handler(
         ctx.load_knowledge()
         ctx.load_goals()
         auth.ctx.env["role"] = auth.role
+        commands = kwargs.get("commands", "")  # пусто у автономных задач: там нет собеседника
         system_prompt = build_system_prompt(
             auth.ctx.env, ctx.user_context, ctx.knowledge,
             ctx.history, goals_summary=ctx.goals_summary,
+            capabilities=capabilities.for_prompt(auth.tools, commands) if commands else "",
         )
         conv_tools = [t for t in auth.tools if t.conversational]
         ctx.log("input", {

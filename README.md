@@ -31,3 +31,15 @@ Creative initiative, and ownership of its own implementation and use.
 
 ## Vision
 Backoffice of a small media requires little to none human presense
+
+## Как добавить команду, инструмент или кнопку
+Возможность описывается один раз, там же, где регистрируется; `/menu`, `/help`, меню команд Telegram
+и контекст агента собираются из этих описаний сами. `tests/test_capabilities.py` падает, пока описание неполное.
+- **Slash-команда** — декоратор `@Command(имя, кому, что делает, returns=…, usage=…, example=…, group=…)` над
+  обработчиком в `src/client/telegram_bot/handlers/` (реестр — `telegram_bot/commands.py`). Больше ничего:
+  роутер вызывает то, что есть в реестре.
+- **Инструмент ассистента** — фабрика `make_*_tool` в `src/backend/brain/tools/` с `description`, описаниями
+  параметров и `examples`; экспорт в `tools/__init__.py`, `register_tool` в `wiring.py`, права — миграцией
+  в `tool_permissions` (как `013_web_scrape_permission.sql`): без строки прав инструмент никому не виден.
+- **Кнопка меню подрядчика** — запись в `MENU_ACTIONS` (`src/backend/interact/contractor.py`); сценарий
+  без кнопки (файл, ссылка, текст) — строка в `SCENARIOS` там же.

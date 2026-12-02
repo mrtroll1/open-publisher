@@ -22,6 +22,7 @@ def make_web_search_tool(llm: ClaudeGateway) -> Tool:
         },
         fn=fn,
         permissions={},
+        examples=["что пишут о блокировке YouTube?", "какой сейчас курс евро?"],
         nl_routable=False,
         conversational=True,
     )

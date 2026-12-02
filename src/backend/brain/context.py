@@ -83,8 +83,8 @@ _DM_ROLE_CONTEXT = {
 }
 
 
-def build_system_prompt(env: dict, user_context: str, knowledge: str,
-                        conversation_history: str, goals_summary: str = "") -> str:
+def build_system_prompt(env: dict, user_context: str, knowledge: str,  # noqa: PLR0913
+                        conversation_history: str, goals_summary: str = "", capabilities: str = "") -> str:
     now = datetime.now(timezone(timedelta(hours=1)))
     parts = [f"Текущая дата и время: {now.strftime('%Y-%m-%d %H:%M')} (CET)"]
     parts.extend(line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS)
@@ -92,6 +92,7 @@ def build_system_prompt(env: dict, user_context: str, knowledge: str,
     if not env_context:
         env_context = _DM_ROLE_CONTEXT.get(env.get("role", ""), "")
     parts.append(_optional_section("Окружение", env_context))
+    parts.append(_optional_section("Что умеет бот", capabilities))
     parts.append(_optional_section("О собеседнике", user_context))
     parts.append(_optional_section("Контекст", knowledge))
     parts.append(_optional_section("Мои цели и задачи", goals_summary))

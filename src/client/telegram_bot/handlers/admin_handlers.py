@@ -13,6 +13,7 @@ from aiogram.fsm.context import FSMContext
 from telegram_bot import backend_client, replies
 from telegram_bot.bot_helpers import bot
 from telegram_bot.chat_history import fetch_chat_messages
+from telegram_bot.commands import ADMIN, ALL, Command
 from telegram_bot.config import TELEGRAM_API_ID, TELEGRAM_SESSION
 from telegram_bot.handler_utils import (
     ThinkingMessage,
@@ -34,7 +35,6 @@ __all__ = [
     "cmd_budget",
     "cmd_chatid",
     "cmd_env_summarize",
-    "cmd_extract_knowledge",
     "cmd_generate",
     "cmd_generate_invoices",
     "cmd_invoices",
@@ -81,38 +81,64 @@ async def _interact_cmd(message: types.Message, state: FSMContext,
 
 # ── Coupled commands (delegated to backend /interact) ────────────────
 
+@Command("generate", ADMIN, "Сгенерировать документ на оплату (проформу или счёт-оферту) для контрагента",
+         returns="PDF документа; рублёвый счёт — с просьбой ответить ссылкой из Легиума",
+         usage="<имя> [YYYY-MM]", example="/generate Иванов 2026-11")
 async def cmd_generate(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_generate")
 
 
+@Command("articles", ADMIN, "Статьи контрагента за месяц",
+         returns="список публикаций контрагента за месяц (по умолчанию — прошлый)",
+         usage="<имя> [YYYY-MM]", example="/articles Иванов 2026-11", group=ALL)
 async def cmd_articles(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_articles")
 
 
+@Command("lookup", ADMIN, "Информация о контрагенте (автор, редактор, корректор…)",
+         returns="карточка контрагента: тип, роль, издания, email, привязан ли Telegram, есть ли банковские данные",
+         usage="<имя>", example="/lookup Иванов", group=ALL)
 async def cmd_lookup(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_lookup")
 
 
+@Command("generate_invoices", ADMIN, "Сгенерировать счета за прошлый месяц всем контрагентам из бюджета",
+         returns="сводка: сколько счетов создано по типам и какие ошибки")
 async def cmd_generate_invoices(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_batch_generate")
 
 
+@Command("send_global_invoices", ADMIN,
+         "Отправить контрагентам в Telegram неотправленные проформы (EUR) за прошлый месяц",
+         returns="сколько проформ отправлено")
 async def cmd_send_global_invoices(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_send_global")
 
 
+@Command("send_legium_links", ADMIN,
+         "Отправить контрагентам в Telegram сохранённые ссылки на Легиум за прошлый месяц",
+         returns="сколько ссылок отправлено")
 async def cmd_send_legium_links(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_send_legium")
 
 
+@Command("orphan_contractors", ADMIN, "Сверить бюджет прошлого месяца с контрагентами",
+         returns="имена из бюджета, которым не соответствует ни один контрагент")
 async def cmd_orphan_contractors(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_orphans")
 
 
+@Command("remind_receipts", ADMIN, "Напомнить самозанятым о чеках (без месяца — за все месяцы)",
+         returns="список тех, кому отправлено напоминание",
+         usage="[YYYY-MM]", example="/remind_receipts 2026-11")
 async def cmd_remind_receipts(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_remind_receipts")
 
 
+@Command("upload_to_airtable", ADMIN,
+         "Загрузить расходы из банковской выписки в Airtable (подпись к CSV-файлу)",
+         returns="сколько записей загружено и сколько требуют проверки",
+         usage="<курс EUR→RUB>", example="/upload_to_airtable 92.5")
 async def cmd_upload_to_airtable(message: types.Message, state: FSMContext) -> None:
     """Parse an attached bank statement CSV and upload expenses to Airtable."""
     text = message.text or message.caption or ""
@@ -136,6 +162,8 @@ async def cmd_upload_to_airtable(message: types.Message, state: FSMContext) -> N
     await render(message, state, result)
 
 
+@Command("upload_spletnik", ADMIN, "Загрузить выписку ТБанка (Сплетник) в Airtable (подпись к CSV-файлу)",
+         returns="сколько записей загружено и сколько требуют проверки")
 async def cmd_upload_spletnik(message: types.Message, state: FSMContext) -> None:
     """Parse an attached T-Bank (Сплетник ИП) statement CSV and upload revenue + expenses to Airtable."""
     if not message.document:
@@ -157,6 +185,8 @@ async def cmd_upload_spletnik(message: types.Message, state: FSMContext) -> None
 
 # ── Already-clean commands (use backend_client directly) ─────────────
 
+@Command("budget", ADMIN, "Собрать бюджетную таблицу выплат за месяц (по умолчанию — прошлый)",
+         returns="ссылка на Google-таблицу", usage="[YYYY-MM]", example="/budget 2026-11")
 async def cmd_budget(message: types.Message, _state: FSMContext) -> None:
     """Generate the budget payments sheet."""
     args = message.text.split(maxsplit=1)
@@ -178,12 +208,15 @@ async def cmd_budget(message: types.Message, _state: FSMContext) -> None:
         await message.answer(replies.admin.budget_error.format(error=e))
 
 
+@Command("invoices", ADMIN, "Уже сгенерированные счета за месяц (по умолчанию — текущий)",
+         returns="список счетов: контрагент, сумма, статус, ссылка",
+         usage="[имя] [YYYY-MM]", example="/invoices Иванов 2026-11")
 async def cmd_invoices(message: types.Message, _state: FSMContext) -> None:
     """List already-generated invoices: /invoices [name] [YYYY-MM]."""
     raw = (message.text.split(maxsplit=1)[1:] or [""])[0].strip()
     await send_typing(message.chat.id)
     result = await backend_client.command(
-        "invoices", raw,
+        "get_invoices", raw,
         environment_id=str(message.chat.id),
         user_id=str(message.from_user.id),
     )
@@ -207,24 +240,8 @@ async def cmd_invoices(message: types.Message, _state: FSMContext) -> None:
     await message.answer("\n".join(lines))
 
 
-async def cmd_extract_knowledge(message: types.Message, _state: FSMContext) -> None:
-    """Extract memorable facts from unprocessed conversations in this chat."""
-    await message.answer(replies.admin.extract_knowledge_start)
-    await send_typing(message.chat.id)
-
-    try:
-        result = await backend_client.command(
-            "extract_knowledge", str(message.chat.id),
-            environment_id=str(message.chat.id),
-            user_id=str(message.from_user.id),
-        )
-        count = result.get("count", 0) if isinstance(result, dict) else 0
-        await message.answer(replies.admin.extract_knowledge_done.format(count=count))
-    except Exception as e:
-        logger.exception("Knowledge extraction failed")
-        await message.answer(replies.admin.extract_knowledge_error.format(error=e))
-
-
+@Command("env_summarize", ADMIN, "Извлечь знания из истории чата, привязанного к окружению",
+         returns="сколько единиц знаний извлечено", group=ADMIN)
 async def cmd_env_summarize(message: types.Message, _state: FSMContext) -> None:
     """Pull chat history from Telegram and extract knowledge for the environment."""
     # Check env binding
@@ -296,6 +313,7 @@ def _parse_last_summarized(env: dict) -> datetime | None:
 
 # ── Utility ──────────────────────────────────────────────────────────
 
+@Command("chatid", ADMIN, "Показать ID этого чата", returns="ID чата")
 async def cmd_chatid(message: types.Message, _state: FSMContext) -> None:
     await message.answer(f"Chat ID: `{message.chat.id}`", parse_mode="Markdown")
 

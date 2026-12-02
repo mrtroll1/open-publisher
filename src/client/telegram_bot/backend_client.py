@@ -122,11 +122,15 @@ async def process_stream(  # noqa: PLR0913
     chat_id: int | None = None,
     reply_to_message_id: int | None = None,
     reply_to_text: str = "",
+    commands: str = "",
     on_progress: Callable[[str, str], None] | None = None,
 ) -> dict:
-    """Call /brain/process/stream SSE endpoint. on_progress can be sync or async."""
+    """Call /brain/process/stream SSE endpoint. on_progress can be sync or async.
+
+    commands — доступные собеседнику slash-команды: агент узнаёт о них только отсюда.
+    """
     payload = {
-        "input": input, "environment_id": environment_id, "user_id": user_id,
+        "input": input, "environment_id": environment_id, "user_id": user_id, "commands": commands,
     }
     if chat_id is not None:
         payload["chat_id"] = chat_id
@@ -139,6 +143,14 @@ async def process_stream(  # noqa: PLR0913
 async def command(cmd: str, args: str, environment_id: str, user_id: str) -> dict:
     resp = await _request_with_retry("POST","/brain/command", json={
         "command": cmd, "args": args,
+        "environment_id": environment_id, "user_id": user_id,
+    })
+    return _unwrap(resp)
+
+
+async def capabilities(environment_id: str, user_id: str) -> dict:
+    """Роль пользователя, умения ассистента и сценарии подрядчика — для /menu и /help."""
+    resp = await _request_with_retry("GET", "/capabilities", params={
         "environment_id": environment_id, "user_id": user_id,
     })
     return _unwrap(resp)

@@ -46,6 +46,13 @@ def prev_month() -> str:
     return f"{today.year}-{today.month - 1:02d}"
 
 
+def recent_months(count: int = 6) -> list[str]:
+    """The last `count` finished months, oldest first: how far back unpaid work is looked for."""
+    today = date.today()
+    last = today.year * 12 + today.month - 2  # the previous month, counted in months from year 0
+    return [f"{m // 12}-{m % 12 + 1:02d}" for m in range(last - count + 1, last + 1)]
+
+
 def invoice_admin_data(contractor: Contractor, month: str, amount: int) -> dict:
     return {
         "type": DT.INVOICE_ADMIN_CAPTION,

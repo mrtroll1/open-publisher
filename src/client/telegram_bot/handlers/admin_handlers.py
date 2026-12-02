@@ -102,28 +102,32 @@ async def cmd_lookup(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_lookup")
 
 
-@Command("generate_invoices", ADMIN, "Сгенерировать счета за прошлый месяц всем контрагентам из бюджета",
-         returns="сводка: сколько счетов создано по типам и какие ошибки")
+@Command("generate_invoices", ADMIN, "Сгенерировать счета за месяц всем контрагентам из бюджета",
+         returns="сводка: сколько счетов создано по типам и какие ошибки (без месяца — за прошлый)",
+         usage="[YYYY-MM]", example="/generate_invoices 2026-10")
 async def cmd_generate_invoices(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_batch_generate")
 
 
 @Command("send_global_invoices", ADMIN,
-         "Отправить контрагентам в Telegram неотправленные проформы (EUR) за прошлый месяц",
-         returns="сколько проформ отправлено")
+         "Отправить контрагентам в Telegram неотправленные проформы (EUR) за месяц",
+         returns="сколько проформ отправлено (без месяца — за прошлый)",
+         usage="[YYYY-MM]", example="/send_global_invoices 2026-10")
 async def cmd_send_global_invoices(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_send_global")
 
 
 @Command("send_legium_links", ADMIN,
-         "Отправить контрагентам в Telegram сохранённые ссылки на Легиум за прошлый месяц",
-         returns="сколько ссылок отправлено")
+         "Отправить контрагентам в Telegram сохранённые ссылки на Легиум за месяц",
+         returns="сколько ссылок отправлено (без месяца — за прошлый)",
+         usage="[YYYY-MM]", example="/send_legium_links 2026-10")
 async def cmd_send_legium_links(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_send_legium")
 
 
-@Command("orphan_contractors", ADMIN, "Сверить бюджет прошлого месяца с контрагентами",
-         returns="имена из бюджета, которым не соответствует ни один контрагент")
+@Command("orphan_contractors", ADMIN, "Сверить бюджет за месяц с контрагентами",
+         returns="имена из бюджета, которым не соответствует ни один контрагент (без месяца — за прошлый)",
+         usage="[YYYY-MM]", example="/orphan_contractors 2026-10")
 async def cmd_orphan_contractors(message: types.Message, state: FSMContext) -> None:
     await _interact_cmd(message, state, "admin_orphans")
 
@@ -137,14 +141,14 @@ async def cmd_remind_receipts(message: types.Message, state: FSMContext) -> None
 
 @Command("upload_to_airtable", ADMIN,
          "Загрузить расходы из банковской выписки в Airtable (подпись к CSV-файлу)",
-         returns="сколько записей загружено и сколько требуют проверки",
-         usage="<курс EUR→RUB>", example="/upload_to_airtable 92.5")
+         returns="сколько записей загружено и сколько требуют проверки; без курса — по текущему, он будет назван",
+         usage="[курс EUR→RUB]", example="/upload_to_airtable 92.5")
 async def cmd_upload_to_airtable(message: types.Message, state: FSMContext) -> None:
     """Parse an attached bank statement CSV and upload expenses to Airtable."""
     text = message.text or message.caption or ""
     args = text.split(maxsplit=1)
 
-    if not message.document or len(args) < 2:
+    if not message.document:
         await message.answer(replies.admin.upload_usage)
         return
 
@@ -156,7 +160,7 @@ async def cmd_upload_to_airtable(message: types.Message, state: FSMContext) -> N
 
     result = await backend_client.interact(
         action="admin_upload_statement",
-        payload={"file_b64": file_b64, "rate": args[1].strip()},
+        payload={"file_b64": file_b64, "rate": args[1].strip() if len(args) > 1 else ""},
         context={"user_id": message.from_user.id, "chat_id": message.chat.id, "is_admin": True},
     )
     await render(message, state, result)

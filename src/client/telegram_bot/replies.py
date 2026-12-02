@@ -184,7 +184,7 @@ class admin:
     budget_done = "Таблица готова: {url}"
     budget_error = "Ошибка при создании таблицы: {error}"
     no_draft_global = "Нет неотправленных глобальных счетов за {month}."
-    upload_usage = "Прикрепите CSV-файл банковской выписки с подписью:\n/upload_to_airtable <курс EUR→RUB>"
+    upload_usage = "Прикрепите CSV-файл банковской выписки с подписью:\n/upload_to_airtable [курс EUR→RUB]"
     upload_spletnik_usage = "Прикрепите CSV-выписку ТБанка с подписью:\n/upload_spletnik"
     upload_processing = "Обрабатываю выписку (курс {rate} EUR→RUB)..."
     upload_done = "Загружено {count} записей в Airtable."

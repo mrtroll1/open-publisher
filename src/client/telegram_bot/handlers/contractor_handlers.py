@@ -37,6 +37,7 @@ __all__ = [
     "handle_receipt_month_callback",
     "handle_receipt_photo",
     "handle_sign_doc",
+    "handle_signed_month_callback",
     "handle_start",
     "handle_start_callback",
     "handle_type_selection",
@@ -166,9 +167,9 @@ async def handle_help(message: types.Message, state: FSMContext) -> None:
     await _send(message, tool["help"] if tool else f"Не знаю «{name}». Список: /menu")
 
 
-@Command("sign_doc", CONTRACTOR, "Подписать договор для выплат за прошлый месяц",
-         returns="документ на подпись: проформа (PDF) или счёт-оферта со ссылкой на Легиум; "
-                 "перед этим — сумма по публикациям, которую можно подтвердить или поправить")
+@Command("sign_doc", CONTRACTOR, "Подписать договор для выплат за все неоплаченные месяцы",
+         returns="один документ на подпись: проформа (PDF) или счёт-оферта со ссылкой на Легиум; "
+                 "перед этим — сумма по публикациям с разбивкой по месяцам, которую можно подтвердить или поправить")
 async def handle_sign_doc(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     await send_typing(message.chat.id)
@@ -253,6 +254,10 @@ async def handle_ask_admin_callback(callback: CallbackQuery, state: FSMContext) 
 
 async def handle_receipt_month_callback(callback: CallbackQuery, state: FSMContext) -> None:
     await _interact_callback(callback, state, "receipt_month_callback")
+
+
+async def handle_signed_month_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    await _interact_callback(callback, state, "signed_month_callback")
 
 
 # ── Files ────────────────────────────────────────────────────────────

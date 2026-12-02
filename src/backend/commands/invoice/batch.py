@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from backend.commands.invoice.generate import GenerateInvoice
+from backend.commands.invoice.service import InvoiceService
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
 from backend.infrastructure.repositories.sheets.invoice_repo import load_invoices
@@ -47,13 +48,15 @@ class GenerateBatchInvoices:
         on_progress: callable | None = None,
     ) -> BatchResult:
         """Generate invoices for all contractors that have a budget entry and no existing invoice."""
-        to_generate = self._pending_contractors(contractors, month)
+        invoices = load_invoices()
+        to_generate = self._pending_contractors(contractors, month, invoices)
         result = BatchResult(total=len(to_generate))
         done = 0
 
         for contractor, amount_int in to_generate:
+            own = [inv for inv in invoices if inv.contractor_id == contractor.id]
             try:
-                self._generate_one(contractor, month, amount_int, result, debug=debug)
+                self._generate_one(contractor, month, amount_int, result, own, debug=debug)
             finally:
                 done += 1
                 if on_progress:
@@ -63,10 +66,10 @@ class GenerateBatchInvoices:
 
     @staticmethod
     def _pending_contractors(
-        contractors: list[Contractor], month: str,
+        contractors: list[Contractor], month: str, invoices: list[Invoice],
     ) -> list[tuple[Contractor, int]]:
         """Filter to contractors that need invoices this month."""
-        already_generated = {inv.contractor_id for inv in load_invoices(month)}
+        already_generated = {inv.contractor_id for inv in invoices if inv.month == month}
         budget_amounts = load_all_amounts(month)
         if not budget_amounts:
             raise ValueError(f"Бюджетная таблица за {month} не найдена. Сначала выполните /budget.")
@@ -85,15 +88,19 @@ class GenerateBatchInvoices:
                 pending.append((contractor, amount_int))
         return pending
 
-    def _generate_one(
+    def _generate_one(  # noqa: PLR0913
         self, contractor: Contractor, month: str, amount_int: int,
-        result: BatchResult, *, debug: bool,
+        result: BatchResult, own_invoices: list[Invoice], *, debug: bool,
     ) -> None:
         """Generate a single invoice, updating result in place."""
         try:
             articles = self._content.fetch_articles(contractor, month)
         except Exception as e:
             result.errors.append(f"{contractor.display_name}: ошибка API ({e})")
+            return
+        if InvoiceService().billed_elsewhere(month, articles, own_invoices):
+            # a document for several months is the row of its last month
+            result.errors.append(f"{contractor.display_name}: {month} уже закрыт более поздним счётом")
             return
 
         try:

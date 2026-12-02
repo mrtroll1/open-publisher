@@ -235,7 +235,6 @@ class AdminHandlers:
         url = payload.get("text", "").strip()
         contractor_id = payload.get("contractor_id", "")
         contractor_telegram = payload.get("contractor_telegram", "")
-        month = prev_month()
         contractors = load_all_contractors()
         contractor = find_contractor_by_id(contractor_id, contractors) if contractor_id else None
         if not contractor:
@@ -246,6 +245,7 @@ class AdminHandlers:
             contractor_telegram = contractor_telegram or contractor.telegram or ""
         if not contractor_id:
             return respond([msg("Контрагент не найден.")])
+        month = self._month_awaiting_legium(contractor_id)
         if not contractor_telegram:
             update_legium_link(contractor_id, month, url, mark_sent=False)
             return respond([msg("Контрагент не привязан к Telegram. "
@@ -253,6 +253,12 @@ class AdminHandlers:
         return self._send_legium_reply(contractor, contractor_id, contractor_telegram, month, url)
 
     # ── Private helpers ──
+
+    def _month_awaiting_legium(self, contractor_id):
+        """The link belongs to the latest invoice still without one, not to whatever month is 'previous' today."""
+        waiting = [i.month for i in load_invoices()
+                   if i.contractor_id == contractor_id and not i.legium_link]
+        return max(waiting, default=prev_month())
 
     def _find_or_suggest(self, raw_name):
         contractors = load_all_contractors()
@@ -391,7 +397,9 @@ class AdminHandlers:
         return msg(data={
             "type": DT.OPERATION_SUMMARY,
             "header": f"{prefix}Генерация за {month} завершена.",
-            "counts": batch_result.counts,
+            "counts": {"global": batch_result.counts[ContractorType.GLOBAL],
+                       "samozanyaty": batch_result.counts[ContractorType.SAMOZANYATY],
+                       "ip": batch_result.counts[ContractorType.IP]},
             "total_generated": sum(batch_result.counts.values()),
             "errors": list(batch_result.errors),
         })

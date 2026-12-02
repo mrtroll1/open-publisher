@@ -24,6 +24,11 @@ _HANDLERS = {
     "manage_redirects": _contractor.manage_redirects,
     "change_type": _contractor.change_type,
 
+    # Free text outside any flow → no LLM, hand over to admin
+    "dm_text": _contractor.dm_text,
+    "ask_admin": _contractor.ask_admin,
+    "admin_answer": _contractor.admin_answer,
+
     # Contractor FSM inputs
     "free_text": _contractor.free_text,
     "type_selection": _contractor.type_selection,

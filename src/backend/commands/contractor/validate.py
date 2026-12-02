@@ -17,7 +17,7 @@ def _check_email(email: str, warnings: list[str]) -> None:
 
 
 def validate_fields(collected: dict, ctype: ContractorType) -> list[str]:
-    """Validate collected fields with regex checks. Returns list of warning strings."""
+    """Hard checks: payment would fail or the document would be wrong. Block until fixed."""
     warnings: list[str] = []
 
     if ctype in (ContractorType.SAMOZANYATY, ContractorType.IP):
@@ -32,9 +32,25 @@ def validate_fields(collected: dict, ctype: ContractorType) -> list[str]:
     return warnings
 
 
+def soft_warnings(collected: dict, ctype: ContractorType) -> list[str]:
+    """Heuristics that can be wrong (foreign passport, unusual address). Shown once, never block."""
+    warnings: list[str] = []
+    if ctype in (ContractorType.SAMOZANYATY, ContractorType.IP):
+        for field, expected, label in _PASSPORT_CHECKS:
+            _check_digit_field(collected.get(field, ""), expected, label, warnings)
+        pc = collected.get("passport_code", "")
+        if pc and not re.match(r"^\d{3}-?\d{3}$", pc.strip()):
+            warnings.append(f"Код подразделения: формат NNN-NNN (сейчас: {pc})")
+        _validate_address_ru(collected.get("address", ""), warnings)
+    return warnings
+
+
+_PASSPORT_CHECKS = [
+    ("passport_series", 4, "Серия паспорта РФ — 4 цифры"),
+    ("passport_number", 6, "Номер паспорта РФ — 6 цифр"),
+]
+
 _DIGIT_CHECKS = [
-    ("passport_series", 4, "Серия паспорта должна содержать 4 цифры"),
-    ("passport_number", 6, "Номер паспорта должен содержать 6 цифр"),
     ("inn", (10, 12), "ИНН должен содержать 10 или 12 цифр"),
     ("bank_account", 20, "Номер счёта должен содержать 20 цифр"),
     ("bik", 9, "БИК должен содержать 9 цифр"),
@@ -54,10 +70,6 @@ def _check_digit_field(val: str, expected, label: str, warnings: list[str]) -> N
 def _validate_person_fields(collected: dict, warnings: list[str]) -> None:
     for field, expected, label in _DIGIT_CHECKS:
         _check_digit_field(collected.get(field, ""), expected, label, warnings)
-    pc = collected.get("passport_code", "")
-    if pc and not re.match(r"^\d{3}-?\d{3}$", pc.strip()):
-        warnings.append(f"Код подразделения: формат NNN-NNN (сейчас: {pc})")
-    _validate_address_ru(collected.get("address", ""), warnings)
     _check_email(collected.get("email", ""), warnings)
 
 
@@ -69,8 +81,6 @@ def _validate_address_ru(address: str, warnings: list[str]) -> None:
         issues.append("почтовый индекс (6 цифр)")
     if not re.search(r"(кв|квартира|офис|оф|пом|комн)\W*\d", address, re.IGNORECASE):
         issues.append("номер квартиры/офиса")
-    if not re.search(r"(г\.|город|москва|санкт-петербург|спб|мск)", address, re.IGNORECASE):
-        issues.append("город")
     if issues:
         warnings.append(f"В адресе, возможно, не хватает: {', '.join(issues)}")
 

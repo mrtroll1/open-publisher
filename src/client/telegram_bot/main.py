@@ -8,7 +8,6 @@ import logging
 from aiogram import Dispatcher
 
 from telegram_bot.bot_helpers import bot, load_admin_ids
-from telegram_bot.handlers.channel_scraper import channel_scraper_task
 from telegram_bot.handlers.email_listener import email_listener_task
 from telegram_bot.handlers.goal_notifications import checkpoint_callback, goal_notification_task
 from telegram_bot.router import register_all, set_bot_commands

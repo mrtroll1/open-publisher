@@ -18,8 +18,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "handle_amount_input",
+    "handle_ask_admin_callback",
     "handle_contractor_text",
     "handle_data_input",
+    "handle_dm_text",
     "handle_document",
     "handle_duplicate_callback",
     "handle_editor_source_callback",
@@ -152,6 +154,10 @@ async def handle_contractor_text(message: types.Message, state: FSMContext) -> s
     return None  # FSM transitions handled by renderer
 
 
+async def handle_dm_text(message: types.Message, state: FSMContext) -> None:
+    await _interact(message, state, "dm_text")
+
+
 async def handle_type_selection(message: types.Message, state: FSMContext) -> str | None:
     await _interact(message, state, "type_selection")
     return None
@@ -195,6 +201,10 @@ async def handle_editor_source_callback(callback: CallbackQuery, state: FSMConte
 
 async def handle_linked_menu_callback(callback: CallbackQuery, state: FSMContext) -> None:
     await _interact_callback(callback, state, "menu_callback")
+
+
+async def handle_ask_admin_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    await _interact_callback(callback, state, "ask_admin")
 
 
 async def handle_receipt_month_callback(callback: CallbackQuery, state: FSMContext) -> None:

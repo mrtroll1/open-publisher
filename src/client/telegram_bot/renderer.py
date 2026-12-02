@@ -70,7 +70,10 @@ def _fmt_registration_progress(d: dict) -> str:
         parts.append(f"Ещё нужно: {', '.join(d['missing'])}.")
     if d.get("warnings"):
         parts.append("\n".join(f"  ⚠ {w}" for w in d["warnings"]))
-    parts.append("Пришлите исправленные/недостающие данные.")
+    if d.get("can_confirm"):
+        parts.append("Если всё верно — ответьте «верно», и я продолжу. Или пришлите исправление.")
+    else:
+        parts.append("Пришлите исправленные/недостающие данные.")
     return "\n\n".join(parts)
 
 

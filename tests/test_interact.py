@@ -308,7 +308,7 @@ def test_data_input_llm_comment_blocks_first_time(mock_types, mock_factory_cls, 
     result = handle("data_input", {"text": "GEORGII SHERSHNEV"}, ctx)
 
     assert result["messages"][0]["data"]["warnings"] == ["Имя не совпадает"]
-    assert result["fsm_data"]["llm_comment_shown"] is True
+    assert result["fsm_data"]["shown_warnings"] == ["llm_comment"]
 
 
 @patch("backend.interact.contractor.validate_contractor_fields", return_value=[])
@@ -317,7 +317,7 @@ def test_data_input_llm_comment_blocks_first_time(mock_types, mock_factory_cls, 
 @patch("backend.interact.contractor.CONTRACTOR_CLASS_BY_TYPE")
 def test_data_input_llm_comment_does_not_block_twice(mock_types, mock_factory_cls, mock_parser_cls, _validate):
     _setup_complete_registration(mock_types, mock_factory_cls, mock_parser_cls)
-    fsm = {"contractor_type": "global", "collected_data": {}, "llm_comment_shown": True}
+    fsm = {"contractor_type": "global", "collected_data": {}, "shown_warnings": ["llm_comment"]}
 
     with patch.object(ContractorHandlers, "_complete_registration", return_value={"done": True}) as complete:
         result = handle("data_input", {"text": "всё верно"}, {"user_id": 1, "fsm_data": fsm})
@@ -918,10 +918,11 @@ def test_admin_upload_statement_invalid_rate():
 # ── Admin: legium reply ──────────────────────────────────────────────
 
 
+@patch("backend.interact.admin.load_invoices", return_value=[])
 @patch("backend.interact.admin.update_legium_link")
 @patch("backend.interact.admin.load_all_contractors", return_value=[])
 @patch("backend.interact.admin.find_contractor_by_id", return_value=None)
-def test_admin_legium_reply_no_telegram_saves_link(mock_find, _, mock_update):
+def test_admin_legium_reply_no_telegram_saves_link(mock_find, _, mock_update, _invoices):
     result = handle("admin_legium_reply", {
         "text": "https://legium.test/doc",
         "contractor_id": "c1",
@@ -932,11 +933,12 @@ def test_admin_legium_reply_no_telegram_saves_link(mock_find, _, mock_update):
     assert result.get("side_messages") is None or len(result["side_messages"]) == 0
 
 
+@patch("backend.interact.admin.load_invoices", return_value=[])
 @patch("backend.interact.admin.prepare_existing_invoice", return_value=None)
 @patch("backend.interact.admin.update_legium_link")
 @patch("backend.interact.admin.load_all_contractors", return_value=[])
 @patch("backend.interact.admin.find_contractor_by_id")
-def test_admin_legium_reply_with_telegram_sends(mock_find, _, mock_update, mock_prepare):
+def test_admin_legium_reply_with_telegram_sends(mock_find, _, mock_update, mock_prepare, _invoices):
     mock_find.return_value = _make_contractor()
 
     result = handle("admin_legium_reply", {
@@ -968,7 +970,7 @@ def test_admin_batch_generate_no_new_invoices(mock_batch_cls, *_):
 def test_admin_batch_generate_with_results(mock_batch_cls, *_):
     batch_result = MagicMock()
     batch_result.total = 2
-    batch_result.counts = {"самозанятый": 1, "ИП": 1}
+    batch_result.counts = {ContractorType.SAMOZANYATY: 1, ContractorType.IP: 1, ContractorType.GLOBAL: 0}
     batch_result.errors = []
     batch_result.generated = []
     mock_batch_cls.return_value.execute.return_value = batch_result
@@ -976,6 +978,8 @@ def test_admin_batch_generate_with_results(mock_batch_cls, *_):
     result = handle("admin_batch_generate", {"text": ""}, {"user_id": 1})
 
     assert result["messages"][0]["data"]["type"].value == "operation_summary"
+    # keys the bot renderer reads (it crashed with KeyError: 'samozanyaty')
+    assert result["messages"][0]["data"]["counts"] == {"global": 0, "samozanyaty": 1, "ip": 1}
 
 
 # ── Admin: send global ──────────────────────────────────────────────

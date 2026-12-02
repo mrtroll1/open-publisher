@@ -302,6 +302,7 @@ async def cmd_chatid(message: types.Message, _state: FSMContext) -> None:
 
 _LEGIUM_PATTERN = "sign.legium.io/"
 _LEGIUM_PROMPT_MARKER = "ссылкой из Легиума"
+_QUESTION_MARKER = "Вопрос от "  # contractor question forwarded by ask_admin
 
 
 async def _try_legium_reply(message, state, key) -> bool:
@@ -338,6 +339,14 @@ async def _try_legium_reply(message, state, key) -> bool:
 async def handle_admin_reply(message: types.Message, state: FSMContext) -> None:
     reply = message.reply_to_message
     if not reply:
+        return
+    if (reply.text or "").startswith(_QUESTION_MARKER):
+        result = await backend_client.interact(
+            action="admin_answer",
+            payload={"text": message.text, "reply_text": reply.text},
+            context={"user_id": message.from_user.id, "chat_id": message.chat.id, "is_admin": True},
+        )
+        await render(message, state, result)
         return
     key = (message.chat.id, reply.message_id)
     if await _try_legium_reply(message, state, key):

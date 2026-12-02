@@ -6,7 +6,8 @@ Text message routing (priority order inside _route_text):
   3. Admin reply-to-msg    → handle_admin_reply()
   4. FSM state active      → _FSM_HANDLERS[state]
   5. KPD receipt link      → handle_receipt_link() (non-admin only)
-  6. Free text (catch-all) → _route_dm_nl() (Brain NL for all DM users)
+  6. Free text, contractor → handle_dm_text() (menu + "hand over to admin", no LLM)
+  7. Free text, admin/editor → _route_dm_nl() (Brain NL)
 
 Other message types (registered explicitly in register_all):
   - Callback queries: 7 handlers (incl. start:contractor)
@@ -50,8 +51,10 @@ from telegram_bot.handlers.admin_handlers import (
 )
 from telegram_bot.handlers.contractor_handlers import (
     handle_amount_input,
+    handle_ask_admin_callback,
     handle_contractor_text,
     handle_data_input,
+    handle_dm_text,
     handle_document,
     handle_duplicate_callback,
     handle_editor_source_callback,
@@ -365,6 +368,18 @@ def _is_receipt_link(text: str) -> bool:
     return bool(_RECEIPT_LINK_RE.search(text))
 
 
+_OWN_DOCUMENTS_RE = re.compile(r"договор|\bсч[её]т|проформ|инвойс|реквизит|\bчек|легиум", re.IGNORECASE)
+
+
+async def _talks_to_brain(message: types.Message, text: str) -> bool:
+    """Brain NL is for admins and editors. Everyone else is a contractor: Brain only invents answers for them.
+    Editors are contractors too — messages about their documents go the deterministic way."""
+    if is_admin(message.from_user.id):
+        return True
+    user = await backend_client.ensure_user(message.from_user.id)
+    return user.get("role") == "editor" and not _OWN_DOCUMENTS_RE.search(text)
+
+
 def _parse_command(text: str) -> str:
     raw_cmd = text.split(maxsplit=1)[0].lstrip("/")
     return raw_cmd.split("@", 1)[0] if "@" in raw_cmd else raw_cmd
@@ -412,7 +427,9 @@ async def _route_text(message: types.Message, state: FSMContext) -> None:
     if not is_admin(message.from_user.id) and _is_receipt_link(text):
         await handle_receipt_link(message, state)
         return
-    # All DM free text: route through Brain NL (role-based permissions handle security)
+    if not await _talks_to_brain(message, text):
+        await handle_dm_text(message, state)
+        return
     await _route_dm_nl(message, text)
 
 
@@ -464,6 +481,7 @@ def register_all(dp: Dispatcher) -> None:
     dp.callback_query.register(handle_editor_source_callback, F.data.startswith("esrc:"))
     dp.callback_query.register(handle_linked_menu_callback, F.data.startswith("menu:"))
     dp.callback_query.register(handle_receipt_month_callback, F.data.startswith("rcpt:"))
+    dp.callback_query.register(handle_ask_admin_callback, F.data.startswith("ask:"))
     dp.callback_query.register(handle_code_rate_callback, F.data.startswith("code_rate:"))
 
     # Single text handler — all routing in _route_text

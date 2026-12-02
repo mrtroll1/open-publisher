@@ -9,6 +9,7 @@ from typing import ClassVar
 from backend.commands.budget.redirect import redirect_in_budget, unredirect_in_budget
 from backend.commands.contractor.create import ContractorFactory
 from backend.commands.contractor.registration import RegistrationParser
+from backend.commands.contractor.validate import soft_warnings as soft_contractor_warnings
 from backend.commands.contractor.validate import validate_fields as validate_contractor_fields
 from backend.commands.invoice.generate import GenerateInvoice
 from backend.commands.invoice.service import DeliveryAction, InvoiceService
@@ -59,6 +60,18 @@ from backend.models import ResponseDataType as DT
 
 logger = logging.getLogger(__name__)
 
+_CONFIRM_WORDS = {"ок", "ok", "да", "верно", "всё верно", "все верно", "подтверждаю"}
+_AMOUNT_RE = re.compile(r"(\d[\d\s]*)([.,]\d{1,2})?\s*(€|eur|евро|₽|руб\.?|рублей|р\.?)?", re.IGNORECASE)
+_QUESTION_RE = re.compile(r"Вопрос от .+ \(id (\d+)\):")
+_ASK_ADMIN_ROW = [{"text": f"Передать вопрос {ADMIN_TELEGRAM_TAG}", "data": "ask:admin"}]
+_UPDATE_PROMPT = ("Пришлите сами новые реквизиты в свободной форме — например, "
+                  "«IBAN DE00…, BIC XXXXXXXX» или «счёт 4081…, БИК 0445…».\n\n"
+                  "Отправьте «отмена» для отмены.")
+
+
+def _is_confirm(text: str) -> bool:
+    return text.lower().strip(" .!") in _CONFIRM_WORDS
+
 
 class ContractorHandlers:
 
@@ -97,8 +110,7 @@ class ContractorHandlers:
         return respond([msg(
             "Привет!\n\n"
             "Если вы работаете на Republic и хотите оформить документы — "
-            "нажмите кнопку ниже.\n\n"
-            "А если нет - можем просто пообщаться.",
+            "нажмите кнопку ниже.",
             keyboard=[[{"text": "Я работаю на Republic", "data": "start:contractor"}]],
         )], fsm_state=None)
 
@@ -123,6 +135,44 @@ class ContractorHandlers:
         if matches:
             return self._suggest_duplicates(matches, query)
         return self._start_registration(query)
+
+    def dm_text(self, payload: Payload, ctx: InteractContext) -> dict:
+        """Free text outside any flow: no LLM guessing — offer actions or hand the question to the admin."""
+        contractor, _ = self._get_contractor(ctx["user_id"])
+        fsm_data = {**ctx.get("fsm_data", {}), "pending_question": payload.get("text", "").strip()}
+        if contractor:
+            return respond([msg(
+                "Я оформляю документы для выплат и на свободные сообщения не отвечаю.\n\n"
+                f"Выберите действие — или я передам ваше сообщение {ADMIN_TELEGRAM_TAG}.",
+                keyboard=[*self._menu_keyboard(contractor), _ASK_ADMIN_ROW],
+            )], fsm_data=fsm_data)
+        return respond([msg(
+            f"Я бот для оформления выплат {PRODUCT_NAME} и на свободные сообщения не отвечаю.\n\n"
+            f"Если вы работаете на {PRODUCT_NAME} — нажмите кнопку ниже, оформим документы. "
+            f"Или я передам ваше сообщение {ADMIN_TELEGRAM_TAG}.",
+            keyboard=[[{"text": f"Я работаю на {PRODUCT_NAME}", "data": "start:contractor"}], _ASK_ADMIN_ROW],
+        )], fsm_data=fsm_data)
+
+    def ask_admin(self, _payload: Payload, ctx: InteractContext) -> dict:
+        fsm_data = dict(ctx.get("fsm_data", {}))
+        question = fsm_data.pop("pending_question", "")
+        if not question:
+            return respond([msg("Напишите вопрос одним сообщением, и я предложу его передать.")])
+        contractor, _ = self._get_contractor(ctx["user_id"])
+        sender = contractor.display_name if contractor else "незарегистрированного пользователя"
+        sides = [side_msg(admin_id, text=f"Вопрос от {sender} (id {ctx['user_id']}):\n\n{question}\n\n"
+                                         "Ответьте на это сообщение — я перешлю ответ.")
+                 for admin_id in ctx.get("admin_ids", [])]
+        return respond([msg(f"Передал {ADMIN_TELEGRAM_TAG}. Ответ придёт в этот чат.")],
+                       side_messages=sides, fsm_data=fsm_data)
+
+    def admin_answer(self, payload: Payload, _ctx: InteractContext) -> dict:
+        """Admin replied to a forwarded question — deliver the answer to its author."""
+        asker = _QUESTION_RE.match(payload.get("reply_text", ""))
+        if not asker:
+            return respond([msg("Не нашёл, кому переслать ответ.")])
+        answer = f"Ответ от {ADMIN_TELEGRAM_TAG}:\n\n{payload.get('text', '').strip()}"
+        return respond([msg("Ответ отправлен.")], side_messages=[side_msg(int(asker.group(1)), text=answer)])
 
     def type_selection(self, payload: Payload, ctx: InteractContext) -> dict:
         text = payload.get("text", "").strip().rstrip(".")
@@ -149,7 +199,7 @@ class ContractorHandlers:
         collected = fsm_data.get("collected_data", {})
         if ctx.get("progress"):
             ctx["progress"].emit("parse_data", "Обрабатываю данные")
-        parsed = self._parse_input(raw_text, ctype, collected)
+        parsed = {} if collected and _is_confirm(raw_text) else self._parse_input(raw_text, ctype, collected)
         if "parse_error" in parsed:
             return respond([msg("Не удалось обработать сообщение. Попробуйте отправить данные ещё раз.")])
         return self._process_parsed(parsed, collected, ctype, fsm_data, raw_text, ctx)
@@ -179,10 +229,14 @@ class ContractorHandlers:
         contractor = find_contractor_by_id(fsm_data.get("invoice_contractor_id"), load_all_contractors())
         if not contractor:
             return respond([msg("Контрагент не найден.")], fsm_state=None)
-        amount = self._parse_amount(payload.get("text", "").strip(),
-                                    fsm_data.get("invoice_default_amount", 0))
-        if isinstance(amount, dict):
-            return amount
+        text = payload.get("text", "").strip()
+        amount = self._parse_amount(text, fsm_data.get("invoice_default_amount", 0))
+        if amount is None:
+            return respond([msg(
+                "Не понял сумму. Отправьте только число (например, 30000) или «ок» для подтверждения.\n\n"
+                f"Если публикации посчитаны неверно — я передам ваше сообщение {ADMIN_TELEGRAM_TAG}.",
+                keyboard=[_ASK_ADMIN_ROW],
+            )], fsm_data={**fsm_data, "pending_question": text})
         return self._generate_contractor_invoice(contractor, fsm_data.get("invoice_month"), amount, ctx)
 
     def update_payment_data(self, _payload: Payload, ctx: InteractContext) -> dict:
@@ -190,9 +244,7 @@ class ContractorHandlers:
         if not contractor:
             return self._not_a_contractor()
         return respond(
-            [msg("Какие данные вы хотите обновить? Отправьте новые значения в свободной форме.\n\n"
-                 "Отправьте «отмена» для отмены.")],
-            fsm_state="waiting_update_data")
+            [msg(_UPDATE_PROMPT)], fsm_state="waiting_update_data")
 
     def update_data(self, payload: Payload, ctx: InteractContext) -> dict:
         text = payload.get("text", "").strip()
@@ -201,7 +253,7 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if not contractor:
             return respond([msg("Контрагент не найден.")], fsm_state=None)
-        return self._apply_data_update(text, contractor)
+        return self._apply_data_update(text, contractor, ctx.get("admin_ids", []))
 
     def manage_redirects(self, _payload: Payload, ctx: InteractContext) -> dict:
         contractor, _ = self._get_contractor(ctx["user_id"])
@@ -266,8 +318,7 @@ class ContractorHandlers:
         if action == "contract":
             return self.sign_doc(payload, ctx)
         if action == "update":
-            return respond([msg("Какие данные вы хотите обновить? Отправьте новые значения в свободной форме.\n\n"
-                               "Отправьте «отмена» для отмены.")], fsm_state="waiting_update_data")
+            return respond([msg(_UPDATE_PROMPT)], fsm_state="waiting_update_data")
         if action == "editor":
             return self._show_editor_sources(contractor)
         if action == "change_type":
@@ -336,7 +387,6 @@ class ContractorHandlers:
     def _not_a_contractor(self):
         return respond([msg(
             "Эта функция доступна только для контрагентов Republic.\n\n"
-            "Просто напишите мне, и я постараюсь помочь. "
             "Если вы работаете на Republic — нажмите /start."
         )])
 
@@ -386,7 +436,7 @@ class ContractorHandlers:
 
     def _no_publications(self, month):
         return respond([msg(f"Публикаций за {month} не найдено.\n"
-                           f"Если это ошибка — напишите {ADMIN_TELEGRAM_TAG}.")])
+                           f"Если это ошибка — напишите об этом сюда, я передам {ADMIN_TELEGRAM_TAG}.")])
 
     def _start_invoice_flow(self, contractor, month, fsm_data):
         data = InvoiceService().prepare_new_data(contractor, month)
@@ -464,7 +514,8 @@ class ContractorHandlers:
         )
 
     def _parse_input(self, raw_text, ctype, collected):
-        prev_warnings = validate_contractor_fields(collected, ctype) if collected else []
+        prev_warnings = ([*validate_contractor_fields(collected, ctype), *soft_contractor_warnings(collected, ctype)]
+                         if collected else [])
         return RegistrationParser().parse(raw_text, ctype, collected, prev_warnings or None)
 
     def _process_parsed(self, parsed, collected, ctype, fsm_data, raw_text, ctx):  # noqa: PLR0913
@@ -473,13 +524,22 @@ class ContractorHandlers:
         self._merge_parsed(parsed, collected, validation_id)
         cls = CONTRACTOR_CLASS_BY_TYPE[ctype]
         _, missing = ContractorFactory().check_complete(collected, cls.required_fields())
-        warnings = validate_contractor_fields(collected, ctype)
-        if llm_comment and not fsm_data.get("llm_comment_shown"):
-            warnings.append(llm_comment)
-            fsm_data = {**fsm_data, "llm_comment_shown": True}
-        if missing or warnings:
-            return self._registration_progress(cls, collected, missing, warnings, fsm_data)
+        blocking = validate_contractor_fields(collected, ctype)
+        shown = fsm_data.get("shown_warnings", [])
+        soft = self._unseen_soft_warnings(collected, ctype, llm_comment, shown)
+        if missing or blocking or soft:
+            fsm_data = {**fsm_data, "shown_warnings": [*shown, *soft]}
+            progress = self._registration_progress(cls, collected, missing, [*blocking, *soft.values()], fsm_data)
+            progress["messages"][0]["data"]["can_confirm"] = not missing and not blocking
+            return progress
         return self._complete_registration(collected, ctype, cls, raw_text, ctx)
+
+    def _unseen_soft_warnings(self, collected, ctype, llm_comment, shown):
+        """Soft warnings (heuristics, LLM comment) are shown once: the contractor may know better."""
+        soft = {w: w for w in soft_contractor_warnings(collected, ctype)}
+        if llm_comment:
+            soft["llm_comment"] = llm_comment
+        return {key: text for key, text in soft.items() if key not in shown}
 
     def _merge_parsed(self, parsed, collected, validation_id):
         for key, value in parsed.items():
@@ -603,15 +663,13 @@ class ContractorHandlers:
             fsm_data={**fsm_data, "verification_attempts": attempts})
 
     def _parse_amount(self, text, default):
-        if text.lower() in ("ок", "ok"):
+        """Amount only from a bare number: digits inside a sentence are not an amount."""
+        if _is_confirm(text):
             return Decimal(str(default))
-        cleaned = re.sub(r"[^\d.]", "", text)
-        if not cleaned:
-            return respond([msg("Введите сумму числом или напишите «ок» для подтверждения.")])
-        try:
-            return Decimal(cleaned)
-        except Exception:
-            return respond([msg("Не удалось распознать сумму. Попробуйте ещё раз.")])
+        number = _AMOUNT_RE.fullmatch(text)
+        if not number:
+            return None
+        return Decimal(re.sub(r"\s", "", number.group(1)) + (number.group(2) or "").replace(",", "."))
 
     def _generate_contractor_invoice(self, contractor, month, amount, ctx):
         if ctx.get("progress"):
@@ -647,16 +705,27 @@ class ContractorHandlers:
         ) for admin_id in admin_ids]
         return respond(messages, side_messages=sides, fsm_state=None)
 
-    def _apply_data_update(self, text, contractor):
+    def _apply_data_update(self, text, contractor, admin_ids):
         parsed = RegistrationParser().parse(text, contractor.type)
         if "parse_error" in parsed:
             return respond([msg("Не удалось обработать сообщение. Попробуйте ещё раз.")])
-        updates = {k: v for k, v in parsed.items() if isinstance(v, str) and v.strip() and not k.startswith("_")}
-        updates.pop("comment", None)
+        labels = CONTRACTOR_CLASS_BY_TYPE[contractor.type].all_field_labels()
+        updates = {k: v.strip() for k, v in parsed.items() if k in labels and isinstance(v, str) and v.strip()}
         if not updates:
-            return respond([msg("Не удалось распознать изменения. Попробуйте ещё раз или отправьте «отмена».")])
+            return respond([msg("Не нашёл в сообщении новых реквизитов. " + _UPDATE_PROMPT)])
+        warnings = validate_contractor_fields(updates, contractor.type)
+        if warnings:
+            return respond([msg("Ничего не изменил — проверьте данные и пришлите ещё раз:\n"
+                                + "\n".join(f"  ⚠ {w}" for w in warnings))])
         update_contractor_fields(contractor.id, updates)
-        return respond([msg("Данные обновлены.")], fsm_state=None)
+        changed = "\n".join(f"  {labels[k]}: {v}" for k, v in updates.items())
+        sides = [side_msg(admin_id, text=f"{contractor.display_name} обновил данные:\n{changed}")
+                 for admin_id in admin_ids]
+        return respond([msg(
+            f"Обновил:\n{changed}\n\n"
+            "Новые реквизиты попадут в следующие документы. Если нужно переделать уже выставленный — "
+            f"напишите об этом сюда, я передам {ADMIN_TELEGRAM_TAG}.",
+        )], side_messages=sides, fsm_state=None)
 
     def _add_editor_source(self, source_name, contractor):
         contractors = load_all_contractors()
@@ -734,12 +803,18 @@ class ContractorHandlers:
 
     def _upload_signed_pdf(self, contractor, payload, progress):
         content = base64.b64decode(payload["file_b64"])
-        month = prev_month()
+        month = self._month_awaiting_signature(contractor.id)
         if progress:
             progress.emit("upload_drive", "Загружаю документ на Google Drive")
         link = DriveGateway().upload_invoice_pdf(contractor, month, payload.get("filename", "document"), content)
         update_invoice_status(contractor.id, month, InvoiceStatus.SIGNED)
         return link
+
+    def _month_awaiting_signature(self, contractor_id: str) -> str:
+        """The signed PDF belongs to the latest proforma we sent, not to whatever month is 'previous' today."""
+        sent = [i.month for i in load_invoices()
+                if i.contractor_id == contractor_id and i.status == InvoiceStatus.SENT]
+        return max(sent, default=prev_month())
 
     def _missing_receipt_months(self, contractor_id: str) -> list[str]:
         invoices = load_invoices()

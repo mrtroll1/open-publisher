@@ -10,11 +10,12 @@ from backend.infrastructure.repositories.postgres.knowledge_repo import clean_do
 
 
 def _expiry(value) -> str | None:
-    """The LLM's date if it is one, else no expiry."""
+    """The LLM's date if it is a date in the future, else no expiry."""
     try:
-        return date.fromisoformat(value).isoformat()
+        expires = date.fromisoformat(value)
     except (TypeError, ValueError):
         return None
+    return expires.isoformat() if expires > date.today() else None
 
 
 class ClassifyTeaching(BaseGenAI):
@@ -42,6 +43,7 @@ class ClassifyTeaching(BaseGenAI):
             "TEXT": input,
             "EXAMPLES": examples,
             "DOMAINS": domains or "(пусто)",
+            "TODAY": date.today().isoformat(),
         }
 
     def _parse_response(self, raw: dict) -> dict:

@@ -7,7 +7,10 @@ from decimal import Decimal
 
 logger = logging.getLogger(__name__)
 
-_SQL = "SELECT type, currency, value FROM subscription_price WHERE status = 'ACTIVE'"
+# The weekly plan is on sale only while the Redefine feature flag says so.
+_SQL = """SELECT type, currency, value FROM subscription_price
+          WHERE status = 'ACTIVE'
+            AND (type <> 'WEEK' OR (SELECT is_enabled FROM feature_flag WHERE key = 'show-weekly-plan'))"""
 _PERIODS = {"WEEK": "неделя", "MONTH": "месяц", "YEAR": "год"}
 _SIGNS = {"EUR": "€", "RUB": "₽"}
 _RUB_VAT_PERCENT = 5  # Redefine adds VAT to rouble prices when it charges the card

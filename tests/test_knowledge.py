@@ -1,5 +1,6 @@
 """Knowledge base: where taught facts land, what gets overwritten, what reaches the prompt."""
 
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -262,11 +263,12 @@ class FakeRedefine:
         return self.rows
 
 
+NEXT_MONTH = (date.today() + timedelta(days=30)).isoformat()
+
 ACTIVE_PRICES = [
     {"type": "YEAR", "currency": "RUB", "value": "25000.00"},
     {"type": "MONTH", "currency": "EUR", "value": "20.00"},
     {"type": "MONTH", "currency": "RUB", "value": "2500.00"},
-    {"type": "WEEK", "currency": "EUR", "value": "10.00"},
     {"type": "YEAR", "currency": "EUR", "value": "150.00"},
 ]
 
@@ -275,11 +277,18 @@ def test_prices_are_read_from_active_redefine_prices():
     redefine = FakeRedefine(ACTIVE_PRICES)
 
     assert subscription_prices(redefine) == (
-        "- неделя: 10 €\n"
         "- месяц: 20 € или 2625 ₽ (2500 ₽ + 5% НДС)\n"
         "- год: 150 € или 26250 ₽ (25000 ₽ + 5% НДС)"
     )
     assert "status = 'ACTIVE'" in redefine.queries[0]
+
+
+def test_weekly_price_is_listed_only_while_the_plan_is_on_sale():
+    on_sale = FakeRedefine([*ACTIVE_PRICES, {"type": "WEEK", "currency": "EUR", "value": "10.00"}])
+
+    assert subscription_prices(on_sale).startswith("- неделя: 10 €\n")
+    assert "type <> 'WEEK' OR (SELECT is_enabled FROM feature_flag WHERE key = 'show-weekly-plan')" \
+        in on_sale.queries[0]
 
 
 def test_prices_are_never_guessed_without_redefine():
@@ -317,7 +326,7 @@ def test_announcement_is_stored_with_expiry(fake_llm):
     classifier, _ = _classifier(fake_llm)
     fake_llm.enqueue({"content": "Скоро выйдет приложение"})  # extract
     fake_llm.enqueue({"domain": "internal_releases", "tier": "specific",
-                      "visibility": "role:editor", "expires_at": "2027-01-03"})
+                      "visibility": "role:editor", "expires_at": NEXT_MONTH})
     memory = MagicMock()
     memory.teach.return_value = "id-1"
     teach = make_teach_tool(classifier, memory, fake_llm)
@@ -326,7 +335,7 @@ def test_announcement_is_stored_with_expiry(fake_llm):
 
     memory.teach.assert_called_once_with(
         "Скоро выйдет приложение", "internal_releases", "specific",
-        visibility="role:editor", expires_at="2027-01-03",
+        visibility="role:editor", expires_at=NEXT_MONTH,
     )
 
 
@@ -350,3 +359,34 @@ def test_malformed_expiry_means_no_expiry(fake_llm):
     fake_llm.enqueue({"domain": "general", "expires_at": "через месяц"})
 
     assert classifier.run("скоро выйдет приложение", {})["expires_at"] is None
+
+
+def test_expiry_not_after_today_is_dropped(fake_llm):
+    classifier, _ = _classifier(fake_llm)
+    fake_llm.enqueue({"domain": "general", "expires_at": date.today().isoformat()})
+    fake_llm.enqueue({"domain": "general", "expires_at": "2026-03-19"})
+
+    assert classifier.run("акция до конца дня", {})["expires_at"] is None
+    assert classifier.run("тезисы выйдут 19 марта", {})["expires_at"] is None
+
+
+def test_classifier_prompt_names_today(fake_llm):
+    classifier, _ = _classifier(fake_llm)
+    fake_llm.call = MagicMock(return_value={"domain": "general"})
+
+    classifier.run("скоро выйдет приложение", {})
+
+    assert f"Сегодня {date.today().isoformat()}." in fake_llm.call.call_args.args[0]
+
+
+# ── Mobile apps are not active ───────────────────────────────────────
+
+
+def test_product_knowledge_does_not_present_apps_as_a_way_to_subscribe():
+    backend = Path(__file__).parent.parent / "src" / "backend"
+    migration = (backend / "infrastructure/repositories/postgres/migrations/015_fresh_product_knowledge.sql").read_text()
+    prompt = (backend / "templates/email/support-agent.md").read_text()
+
+    assert "Мобильных приложений Republic (iOS, Android) сейчас нет" in migration
+    assert "в iOS-приложении (" not in migration and "In-App Purchase" not in migration
+    assert "мобильных приложений нет" in prompt

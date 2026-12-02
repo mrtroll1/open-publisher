@@ -1,7 +1,7 @@
 -- 015: Product knowledge brought up to date (REP-119).
 -- Prices are no longer text: {{SUBSCRIPTION_PRICES}} is filled from Redefine subscription_price.
 -- The subscription is now bought and managed on republicmag.io (Redefine is the billing behind it),
--- roubles go through Tribute, the iOS app sells through Apple, the support agent can fix subscriptions.
+-- roubles go through Tribute, there are no mobile apps at the moment, the support agent can fix subscriptions.
 -- Rows are addressed by id (no-ops on a fresh database). Rewritten rows get embedding = NULL
 -- and are re-embedded on API start.
 
@@ -23,7 +23,7 @@ SET title = 'Техподдержка: как устроена подписка'
 
 Подписка на Republic оформляется и управляется на republicmag.io: оформить — republicmag.io/subscribe, управлять (тариф, автопродление, карта, история платежей, подарок) — republicmag.io/profile#subscription. Старые ссылки redefine.media перенаправляют туда же. Redefine — наш биллинг под капотом: читателю нужен один аккаунт, на Republic, он связан с аккаунтом Redefine. Republic узнаёт о подписке от Redefine по API; старая схема через cookie (быть залогиненным на redefine.media в том же браузере) работает только для аккаунтов, которые ещё не связаны.
 
-Платить можно картой в евро, рублями через Telegram (Tribute) или в iOS-приложении (Apple). У части читателей осталось прежнее рублёвое автопродление с карты.
+Платить можно картой в евро или рублями через Telegram (Tribute); мобильных приложений сейчас нет. У части читателей осталось прежнее рублёвое автопродление с карты.
 
 Письма читателей разбирает агент поддержки: он смотрит аккаунт, подписку и платежи в базах Republic и Redefine и может починить подписку или привязку аккаунтов — изменение выполняется после подтверждения администратора. Возвраты денег, удаление аккаунта и отписку от рассылок он сам не делает.',
     embedding = NULL, updated_at = NOW()
@@ -42,7 +42,7 @@ UPDATE units_of_knowledge
 SET content = '- Иногда бывают проблемы с доступом
     Чтобы читать материалы Republic, нужно войти на republicmag.io в тот аккаунт, к которому привязана подписка. Статус подписки виден на republicmag.io/profile#subscription. Отдельно входить на redefine.media больше не нужно.
     - Если подписка активна, а статьи закрыты — скорее всего, читатель вошёл под другой почтой или его аккаунт Republic не связан с аккаунтом, на котором подписка. Это можно починить.
-    - Если подписки не видно — возможно, она на аккаунте с другой почтой, оплачена через Telegram (Tribute) и ещё не привязана или куплена в iOS-приложении под другим аккаунтом.
+    - Если подписки не видно — возможно, она на аккаунте с другой почтой или оплачена через Telegram (Tribute) и ещё не привязана.
 
 - Например
 
@@ -72,10 +72,10 @@ SET title = 'Иногда бывает так, что у читателя нес
     embedding = NULL, updated_at = NOW()
 WHERE id = 'bafe20dd-7541-4184-8be1-86f9ffac584a';
 
--- Cancelling: on Republic; Tribute and Apple are cancelled on their side.
+-- Cancelling: on Republic; Tribute is cancelled on its side.
 UPDATE units_of_knowledge
 SET content = '- Иногда просят отменить подписку
-    Автопродление отключается на republicmag.io/profile#subscription — доступ остаётся до конца оплаченного периода. Подписку, оформленную через Telegram (Tribute), отменяют в самом Tribute (бот @tribute в Telegram), купленную в iOS-приложении — в подписках Apple ID: из нашей базы их отключить нельзя.',
+    Автопродление отключается на republicmag.io/profile#subscription — доступ остаётся до конца оплаченного периода. Подписку, оформленную через Telegram (Tribute), отменяют в самом Tribute (бот @tribute в Telegram): из нашей базы её отключить нельзя.',
     embedding = NULL, updated_at = NOW()
 WHERE id = '20d5cc80-cd95-400c-9ecf-ef2053238f7a';
 
@@ -108,19 +108,19 @@ SET content = '- Иногда пишут, что пытаются войти, а
     embedding = NULL, updated_at = NOW()
 WHERE id = '5e01b1d2-b09e-4f41-8676-52be21b7cf6a';
 
--- Refunds: who refunds Tribute and Apple purchases.
+-- Refunds: who refunds Tribute purchases.
 UPDATE units_of_knowledge
 SET content = '- Иногда просят вернуть деньги (возврат, refund)
-    Ты не можешь делать возвраты самостоятельно. Не обещай возврат. Скажи, что передашь запрос и с ними свяжутся. Возврат за подписку через Telegram оформляет Tribute, за покупку в iOS-приложении — Apple: об этом стоит сказать читателю сразу.',
+    Ты не можешь делать возвраты самостоятельно. Не обещай возврат. Скажи, что передашь запрос и с ними свяжутся. Возврат за подписку через Telegram оформляет Tribute: об этом стоит сказать читателю сразу.',
     embedding = NULL, updated_at = NOW()
 WHERE id = 'afbd8dab-de41-450d-9331-7e0e468d009c';
 
--- iOS app: new entry.
+-- Mobile apps: new entry — there are none now.
 INSERT INTO units_of_knowledge (id, tier, domain, title, content, source, visibility)
 VALUES ('7ffbe298-4348-4581-bb0f-8cd8edad1390', 'specific', 'tech_support',
-        'Иногда пишут про подписку из iOS-приложения',
-        '- Иногда пишут про подписку из iOS-приложения
-    В iOS-приложении Republic подписка покупается через Apple (In-App Purchase) и привязывается к аккаунту Republic, под которым читатель вошёл в приложение. Отменить автопродление или вернуть деньги за такую покупку можно только через Apple (подписки в настройках Apple ID); из нашей базы это сделать нельзя.',
+        'Иногда спрашивают про мобильное приложение',
+        '- Иногда спрашивают про мобильное приложение
+    Мобильных приложений Republic (iOS, Android) сейчас нет: читать и оформлять подписку нужно на republicmag.io. Если читатель пишет про старую покупку через Apple — отменить автопродление и вернуть деньги за неё можно только через Apple (подписки в настройках Apple ID); из нашей базы это сделать нельзя.',
         'seed', 'public')
 ON CONFLICT (id) DO NOTHING;
 
@@ -128,7 +128,7 @@ ON CONFLICT (id) DO NOTHING;
 UPDATE units_of_knowledge
 SET content = replace(content,
         'Подписка покупается на Redefine (redefine.media). Аккаунты на двух сайтах независимы.',
-        'Подписка оформляется на republicmag.io, биллинг ведёт Redefine (redefine.media); аккаунт Republic связан с аккаунтом Redefine. Платят картой, через Telegram (Tribute) или в iOS-приложении (Apple).'),
+        'Подписка оформляется на republicmag.io, биллинг ведёт Redefine (redefine.media); аккаунт Republic связан с аккаунтом Redefine. Платят картой или через Telegram (Tribute).'),
     embedding = NULL, updated_at = NOW()
 WHERE id = '21c6bb95-3741-47c9-9801-98575667e622' AND content LIKE '%Аккаунты на двух сайтах независимы.%';
 
@@ -136,13 +136,13 @@ WHERE id = '21c6bb95-3741-47c9-9801-98575667e622' AND content LIKE '%Аккау�
 UPDATE units_of_knowledge
 SET content = regexp_replace(content,
         'Технически, Republic.*?(?=\n\n## Кто такой Лука)',
-        'Технически, Republic - это сайт с текстовым медиа-контентом, который находится за пейволлом. Чтобы читать материалы целиком, нужна подписка. Она оформляется и управляется прямо на republicmag.io (оформить — republicmag.io/subscribe, управлять — republicmag.io/profile#subscription). Биллинг под капотом ведёт наш отдельный сервис Redefine (redefine.media, за него отвечаю тоже я); старые ссылки redefine.media перенаправляют на Republic. Платить можно картой в евро, рублями через Telegram (сервис Tribute) или в iOS-приложении (через Apple). Republic узнаёт о подписке от Redefine по API: аккаунт Republic хранит redefine_user_id. Старая схема через общую cookie осталась только для аккаунтов, которые ещё не связаны.'),
+        'Технически, Republic - это сайт с текстовым медиа-контентом, который находится за пейволлом. Чтобы читать материалы целиком, нужна подписка. Она оформляется и управляется прямо на republicmag.io (оформить — republicmag.io/subscribe, управлять — republicmag.io/profile#subscription). Биллинг под капотом ведёт наш отдельный сервис Redefine (redefine.media, за него отвечаю тоже я); старые ссылки redefine.media перенаправляют на Republic. Платить можно картой в евро или рублями через Telegram (сервис Tribute). Мобильных приложений сейчас нет. Republic узнаёт о подписке от Redefine по API: аккаунт Republic хранит redefine_user_id. Старая схема через общую cookie осталась только для аккаунтов, которые ещё не связаны.'),
     embedding = NULL, updated_at = NOW()
 WHERE id = '2402f6ae-13d2-49ac-aedd-0c87b0d17e6f' AND content LIKE '%именно на домене redefine.media%';
 
--- "Скоро будет доступно iOS приложение" (March 2026) is no longer an announcement.
+-- "Скоро будет доступно iOS приложение" (March 2026): there are no mobile apps now.
 UPDATE units_of_knowledge
-SET title = 'Тезисы в статьях и iOS-приложение',
-    content = 'Статьи с тезисами (читатели голосуют «согласен» / «не согласен») выходят с 19 марта 2026 года. iOS-приложение Republic существует; подписка в нём оформляется через Apple.',
+SET title = 'Тезисы в статьях; мобильных приложений нет',
+    content = 'Статьи с тезисами (читатели голосуют «согласен» / «не согласен») выходят с 19 марта 2026 года. Мобильных приложений Republic (iOS, Android) сейчас нет.',
     embedding = NULL, updated_at = NOW()
 WHERE id = '43de087d-dc91-42ba-8bda-de0726feb7a7';

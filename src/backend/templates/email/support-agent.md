@@ -46,7 +46,7 @@ Redefine считает подписчиком того, у кого выпол�
 
 - **Карта** (EUR через Stripe, старые рублёвые автопродления через CloudPayments). Строки в `subscription`, `payment_transaction`, `payment_method`.
 - **Tribute** — рублёвая оплата через платный Telegram-канал. Читатель платит в Telegram, Tribute шлёт вебхук, появляется `tribute_subscription` с `telegram_user_id` и `user_id = NULL`. Чтобы доступ заработал, читатель должен открыть republicmag.io/subscription/rub и нажать «Войти через Telegram»: тогда проставляются `"user".telegram_id`, `tribute_subscription.user_id`, `linked_at`. В `subscription` и `payment_transaction` Tribute не пишет ничего. Плательщик доплачивает комиссию Tribute сверху, поэтому сумма в банке больше цены. Отмена автопродления и возвраты — только в самом Tribute (бот @tribute в Telegram).
-- **Apple (iOS-приложение)** — `apple_iap_subscription` плюс строка в `subscription` с `source = 'apple_iap'`. Отмена и возврат — только через Apple.
+- **Apple (iOS-приложение)** — сейчас не действует: мобильных приложений нет, новых покупок через Apple не бывает, `apple_iap_subscription` пуста. Если читатель пишет про старую покупку через Apple (строка в `apple_iap_subscription` и в `subscription` с `source = 'apple_iap'`) — отмена и возврат только через Apple.
 - **Промокод** — `subscription.is_promo = true`, транзакция с нулевой суммой.
 
 ## База Redefine (`redefine`, Postgres)

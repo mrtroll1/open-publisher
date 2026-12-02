@@ -27,28 +27,12 @@ class MemoryService:
                  visibility: str = "public",
                  environment_id: str | None = None,
                  source_type: str = "") -> str:
-        embedding = self._embed.embed_one(text)
-        existing_id = self._find_duplicate(embedding, domain, source_url)
-        if existing_id:
-            self._db.update_knowledge_entry(existing_id, text, embedding)
-            return existing_id
-        return self._db.save_knowledge_entry(
-            tier=tier, domain=domain, title=text[:60].strip(), content=text,
-            source=source, embedding=embedding, user_id=user_id,
+        return self._retriever.store(
+            text, domain, source, tier=tier, user_id=user_id,
             source_url=source_url, expires_at=expires_at,
             visibility=visibility, environment_id=environment_id,
             source_type=source_type,
         )
-
-    def _find_duplicate(self, embedding, domain: str, source_url: str | None) -> str | None:
-        if source_url:
-            by_url = self._db.find_by_source_url(source_url)
-            if by_url:
-                return by_url["id"]
-        existing = self._db.search_knowledge(embedding, domain=domain, limit=1)
-        if existing and existing[0].get("similarity", 0) > 0.90:
-            return existing[0]["id"]
-        return None
 
     # ── RECALL ─────────────────────────────────────────────────
     def recall(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913

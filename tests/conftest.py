@@ -265,6 +265,12 @@ class FakeRetriever:
                  environment=None, domain=None, **kwargs) -> str:
         return ""
 
+    def search(self, query: str, **kwargs) -> list[dict]:
+        return []
+
+    def format(self, entries: list[dict]) -> str:
+        return ""
+
 
 # ── Test Tools ───────────────────────────────────────────────────────
 

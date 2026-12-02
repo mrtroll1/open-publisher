@@ -22,6 +22,8 @@ class KnowledgeRetriever:
         self._db = db or DbGateway()
         self._embed = embed or EmbeddingGateway()
 
+    format = staticmethod(_format_entries)
+
     def get_core(self) -> str:
         entries = self._db.get_knowledge_by_tier("core")
         return _format_entries(entries)
@@ -38,53 +40,66 @@ class KnowledgeRetriever:
         entries = self._db.get_domain_context(domain)
         return _format_entries(entries)
 
-    def retrieve(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
-                 environment: str | None = None, domain: str | None = None,
-                 limit: int = 5, min_similarity: float = 0.6) -> str:
+    def search(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
+               environment: str | None = None, domain: str | None = None,
+               limit: int = 5, min_similarity: float = 0.6) -> list[dict]:
         embedding = self._embed.embed_one(query)
         entries = self._db.search_knowledge(
             embedding, role=role, user_id=user_id, environment=environment,
             domain=domain, limit=limit,
         )
-        entries = [e for e in entries if e.get("similarity", 0) >= min_similarity]
-        return _format_entries(entries)
+        return [e for e in entries if e["similarity"] >= min_similarity]
+
+    def retrieve(self, query: str, **filters) -> str:
+        return _format_entries(self.search(query, **filters))
 
     def retrieve_full_domain(self, domain: str) -> str:
         entries = self._db.get_knowledge_by_domain(domain)
         return _format_entries(entries)
 
-    def _dedup_or_create(self, text: str, domain: str, source: str, *,  # noqa: PLR0913
-                         tier: str = "specific",
-                         user_id: str | None = None,
-                         skip_dedup: bool = False,
-                         visibility: str = "public",
-                         environment_id: str | None = None,
-                         source_type: str = "") -> str:
+    def store(self, text: str, domain: str, source: str, *,  # noqa: PLR0913
+              tier: str = "specific",
+              user_id: str | None = None,
+              source_url: str | None = None,
+              expires_at=None,
+              visibility: str = "public",
+              environment_id: str | None = None,
+              source_type: str = "") -> str:
         embedding = self._embed.embed_one(text)
-        if not skip_dedup:
-            # Dedup uses admin role to find any existing match
-            existing = self._db.search_knowledge(embedding, domain=domain, limit=1)
-            if existing and existing[0].get("similarity", 0) > 0.90:
-                self._db.update_knowledge_entry(existing[0]["id"], text, embedding)
-                return existing[0]["id"]
+        by_url = self._db.find_by_source_url(source_url) if source_url else None
+        if by_url:
+            self._db.update_knowledge_entry(by_url["id"], text, embedding)
+            return by_url["id"]
+        duplicate_id = self._db.find_duplicate(
+            embedding, domain=domain, visibility=visibility,
+            user_id=user_id, environment_id=environment_id,
+        )
+        if duplicate_id:
+            # The previous version stays in the table, inactive.
+            self._db.deactivate_knowledge(duplicate_id)
         return self._db.save_knowledge_entry(
             tier=tier, domain=domain, title=text[:60].strip(),
             content=text, source=source, embedding=embedding, user_id=user_id,
+            source_url=source_url, expires_at=expires_at,
             visibility=visibility, environment_id=environment_id, source_type=source_type,
         )
 
     def store_feedback(self, text: str, domain: str) -> str:
-        return self._dedup_or_create(text, domain, "admin_feedback")
+        return self.store(text, domain, "admin_feedback")
 
     def store_user_knowledge(self, user_id: str, text: str, domain: str = "general") -> str:
-        return self._dedup_or_create(text, domain, "admin_teach",
-                                     user_id=user_id, visibility="user")
+        return self.store(text, domain, "admin_teach", user_id=user_id, visibility="user")
 
     def store_teaching(self, text: str, domain: str = "general", tier: str = "specific",
                        visibility: str = "public") -> str:
-        skip_dedup = tier != "specific"
-        return self._dedup_or_create(text, domain, "admin_teach", tier=tier,
-                                     skip_dedup=skip_dedup, visibility=visibility)
+        return self.store(text, domain, "admin_teach", tier=tier, visibility=visibility)
+
+    def embed_missing(self) -> int:
+        """Embed entries whose content a migration wrote or rewrote (embedding IS NULL)."""
+        entries = self._db.list_unembedded()
+        for entry in entries:
+            self._db.set_embedding(entry["id"], self._embed.embed_one(entry["content"]))
+        return len(entries)
 
     def get_user_context(self, user_id: str) -> str:
         user = self._db.get_user(user_id)

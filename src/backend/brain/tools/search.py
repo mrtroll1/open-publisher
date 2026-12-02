@@ -22,7 +22,7 @@ def make_search_tool(retriever) -> Tool:
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Поисковый запрос"},
-                "domain": {"type": "string", "description": "Домен для поиска (опционально)"},
+                "domain": {"type": "string", "description": "Домен для поиска (опционально). Дайджесты Telegram-каналов Republic и конкурентов ищутся только с domain=competitors"},
             },
             "required": ["query"],
         },

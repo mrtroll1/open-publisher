@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+import re
+
 from backend.infrastructure.repositories.postgres.base import BasePostgresRepo
 
 _ENTRY_COLS = ("id", "tier", "domain", "title", "content", "source")
 _ENTRY_COLS_WITH_TIME = (*_ENTRY_COLS, "created_at")
 _SEARCH_COLS = (*_ENTRY_COLS, "similarity")
+
+# Daily channel digests: searchable only by explicit domain, never mixed into prompts.
+DIGEST_DOMAIN = "competitors"
+_DUPLICATE_SIMILARITY = 0.90
+_DOMAIN_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def clean_domain(name: str) -> str:
+    """LLM-proposed domain: one snake_case name, anything else goes to general."""
+    return name if _DOMAIN_NAME.fullmatch(name) else "general"
 
 
 def _rows_to_dicts(rows, cols: tuple[str, ...]) -> list[dict]:
@@ -51,7 +63,7 @@ def _search_by_embedding(cur, emb_str: str, *, where_extra: str = "",
         f"""SELECT id, tier, domain, title, content, source,
                   1 - (embedding <=> %s::vector) AS similarity
            FROM units_of_knowledge
-           WHERE is_active = TRUE
+           WHERE is_active = TRUE AND embedding IS NOT NULL
                  AND (expires_at IS NULL OR expires_at > NOW())
                  {where_extra}
            ORDER BY embedding <=> %s::vector ASC
@@ -114,13 +126,37 @@ class KnowledgeRepo(BasePostgresRepo):
                          domain: str | None = None, limit: int = 5) -> list[dict]:
         emb_str = str(query_embedding)
         vis_clause, vis_params = _visibility_clause(role, user_id, environment)
-        domain_clause = "AND domain = %s" if domain else ""
-        domain_params = [domain] if domain else []
+        domain_clause = "AND domain = %s" if domain else "AND domain <> %s"
         where_extra = f"{vis_clause} {domain_clause}"
-        params_extra = (*vis_params, *domain_params)
+        params_extra = (*vis_params, domain or DIGEST_DOMAIN)
         with self._cursor() as cur:
             return _search_by_embedding(cur, emb_str, where_extra=where_extra,
                                         params_extra=params_extra, limit=limit)
+
+    def find_duplicate(self, embedding: list[float], *, domain: str, visibility: str,
+                       user_id: str | None, environment_id: str | None) -> str | None:
+        """Id of a near-identical entry of the same owner and visibility."""
+        with self._cursor() as cur:
+            found = _search_by_embedding(
+                cur, str(embedding), limit=1,
+                where_extra="""AND domain = %s AND visibility = %s
+                               AND user_id IS NOT DISTINCT FROM %s
+                               AND environment_id IS NOT DISTINCT FROM %s""",
+                params_extra=(domain, visibility, user_id, environment_id),
+            )
+        if found and found[0]["similarity"] > _DUPLICATE_SIMILARITY:
+            return found[0]["id"]
+        return None
+
+    def list_unembedded(self) -> list[dict]:
+        """Active entries whose content was changed by a migration."""
+        with self._cursor() as cur:
+            return _fetch_entries(cur, "embedding IS NULL", ())
+
+    def set_embedding(self, entry_id: str, embedding: list[float]) -> None:
+        with self._cursor() as cur:
+            cur.execute("UPDATE units_of_knowledge SET embedding = %s WHERE id = %s",
+                        (str(embedding), entry_id))
 
     def get_knowledge_by_tier(self, tier: str) -> list[dict]:
         with self._cursor() as cur:

@@ -92,6 +92,7 @@ def conversation_handler(
             "environment": auth.ctx.env.get("name", ""),
             "tools": [t.name for t in conv_tools],
             "has_history": bool(ctx.history),
+            "knowledge": ctx.retrieved,
         })
         if not conv_tools:
             return ctx.single_llm_call(system_prompt)
@@ -119,6 +120,7 @@ class _ConversationContext:
         self.parent_id = None
         self.user_context = ""
         self.knowledge = ""
+        self.retrieved: list[dict] = []
         self.goals_summary = ""
 
     def log(self, type: str, content: dict):
@@ -148,9 +150,14 @@ class _ConversationContext:
         user_id = user.get("id") if user else None
         env_name = self.auth.env_name
         context = self.retriever.get_context(role=role, user_id=user_id, environment=env_name)
-        relevant = self.retriever.retrieve(
+        entries = self.retriever.search(
             self.input, role=role, user_id=user_id, environment=env_name,
         )
+        self.retrieved = [
+            {"id": e["id"], "domain": e["domain"], "similarity": round(e["similarity"], 3)}
+            for e in entries
+        ]
+        relevant = self.retriever.format(entries)
         self.knowledge = (context + "\n\n" + relevant) if context else relevant
 
     def load_goals(self):

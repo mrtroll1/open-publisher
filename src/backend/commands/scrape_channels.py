@@ -10,6 +10,7 @@ from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
+from backend.infrastructure.repositories.postgres.knowledge_repo import DIGEST_DOMAIN
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ class ScrapeChannels:
         env_context = env.get("system_context", "")
         knowledge = self._retriever.get_core() if self._retriever else ""
         today = date.today().isoformat()
-        domain = "competitors"
+        domain = DIGEST_DOMAIN
 
         formatted = _format_messages(messages)
         prompt = load_template("knowledge/scrape-tg-channel.md", {

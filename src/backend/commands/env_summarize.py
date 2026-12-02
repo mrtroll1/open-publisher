@@ -10,6 +10,7 @@ from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
+from backend.infrastructure.repositories.postgres.knowledge_repo import clean_domain
 from backend.models import ProgressEmitter
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ class EnvSummarize:
     def _store_entries(self, entries: list[dict], environment: str) -> int:
         stored = 0
         for entry in entries:
-            domain = entry.get("domain", "general")
+            domain = clean_domain(entry.get("domain", "general"))
             tier = entry.get("tier", "specific")
             visibility = entry.get("visibility", "environment")
             content = entry.get("content", "")

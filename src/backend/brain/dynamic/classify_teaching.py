@@ -4,6 +4,7 @@ from backend.brain.base_genai import BaseGenAI
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
 from backend.infrastructure.repositories.postgres import DbGateway
+from backend.infrastructure.repositories.postgres.knowledge_repo import clean_domain
 
 
 class ClassifyTeaching(BaseGenAI):
@@ -21,17 +22,20 @@ class ClassifyTeaching(BaseGenAI):
         similar = self._db.search_knowledge(embedding, limit=5)
         examples = "\n".join(e["content"][:200] for e in similar) if similar else "(пусто)"
 
-        domains = self._db.list_domains()
-        domain_names = ", ".join(d["name"] for d in domains) if domains else "(пусто)"
+        # Only described domains are offered: the rest are one-off topics.
+        domains = "\n".join(
+            f"- **{d['name']}** — {d['description']}"
+            for d in self._db.list_domains() if d["description"]
+        )
 
         return {
             "TEXT": input,
             "EXAMPLES": examples,
-            "DOMAINS": domain_names,
+            "DOMAINS": domains or "(пусто)",
         }
 
     def _parse_response(self, raw: dict) -> dict:
-        domain = raw.get("domain", "general")
+        domain = clean_domain(raw.get("domain", "general"))
         tier = raw.get("tier", "specific")
         visibility = raw.get("visibility", "public")
         self._db.get_or_create_domain(domain)

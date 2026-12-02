@@ -49,6 +49,7 @@ from telegram_bot.handlers.contractor_handlers import (
     handle_receipt_link,
     handle_receipt_month_callback,
     handle_receipt_photo,
+    handle_signed_month_callback,
     handle_start_callback,
     handle_type_selection,
     handle_update_data,
@@ -359,6 +360,7 @@ def register_all(dp: Dispatcher) -> None:
     dp.callback_query.register(handle_editor_source_callback, F.data.startswith("esrc:"))
     dp.callback_query.register(handle_linked_menu_callback, F.data.startswith("menu:"))
     dp.callback_query.register(handle_receipt_month_callback, F.data.startswith("rcpt:"))
+    dp.callback_query.register(handle_signed_month_callback, F.data.startswith("signed:"))
     dp.callback_query.register(handle_ask_admin_callback, F.data.startswith("ask:"))
     dp.callback_query.register(handle_code_rate_callback, F.data.startswith("code_rate:"))
 

@@ -381,7 +381,7 @@ def test_amount_input_ok_generates_invoice(mock_find, _, mock_gw, mock_gen, mock
     mock_gen.return_value.create_and_save.return_value = mock_result
 
     ctx = {"user_id": 1, "fsm_data": {
-        "invoice_contractor_id": "c1", "invoice_months": ["2025-02"],
+        "invoice_contractor_id": "c1", "invoice_months": ["2025-02"], "invoice_article_ids": [],
         "invoice_default_amount": 1000}}
     result = handle("amount_input", {"text": "ок"}, ctx)
 
@@ -564,6 +564,7 @@ def test_esrc_callback_back_shows_menu(mock_find, *_):
     assert _has_keyboard(result)
 
 
+@patch("backend.interact.contractor.load_invoices", return_value=[])
 @patch("backend.interact.contractor.unredirect_in_budget")
 @patch("backend.interact.contractor.delete_invoice")
 @patch("backend.interact.contractor.remove_redirect_rule", return_value=True)
@@ -578,6 +579,7 @@ def test_esrc_callback_remove_source(mock_find, *_):
     assert _has_keyboard(result)
 
 
+@patch("backend.interact.contractor.load_invoices", return_value=[])
 @patch("backend.interact.contractor.redirect_in_budget")
 @patch("backend.interact.contractor.delete_invoice")
 @patch("backend.interact.contractor.add_redirect_rule")

@@ -43,6 +43,7 @@ _HANDLERS = {
     "esrc_callback": _contractor.esrc_callback,
     "menu_callback": _contractor.menu_callback,
     "receipt_month_callback": _contractor.receipt_month_callback,
+    "signed_month_callback": _contractor.signed_month_callback,
 
     # File handling
     "document": _contractor.document,

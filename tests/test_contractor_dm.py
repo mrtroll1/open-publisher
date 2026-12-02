@@ -343,31 +343,31 @@ def test_sign_doc_asks_one_amount_for_all_unpaid_months(mock_find, _, mock_invoi
 def test_confirmed_amount_becomes_one_document_on_the_last_month(mock_find, _, mock_gw, mock_gen, mock_status):
     contractor = _global_contractor()
     mock_find.return_value = contractor
-    mock_gw.return_value.fetch_articles.side_effect = lambda _c, month: [ArticleEntry(article_id=f"a-{month}")]
+    mock_gw.return_value.fetch_articles.return_value = []  # Republic answers 5xx: an empty list
     mock_gen.return_value.create_and_save.return_value = MagicMock(pdf_bytes=b"pdf", invoice=_invoice("2026-11", "draft"))
-    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-09", "2026-11"], "invoice_default_amount": 300}
+    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-09", "2026-11"],
+           "invoice_article_ids": ["a1", "a2"], "invoice_default_amount": 300}
 
     result = handle("amount_input", {"text": "ок"}, {"user_id": 42, "fsm_data": fsm})
 
+    # the articles the amount was shown for, or September would be billed again
     mock_gen.return_value.create_and_save.assert_called_once_with(
-        contractor, "2026-11", Decimal(300),
-        [ArticleEntry(article_id="a-2026-09"), ArticleEntry(article_id="a-2026-11")])
+        contractor, "2026-11", Decimal(300), [ArticleEntry(article_id="a1"), ArticleEntry(article_id="a2")])
     mock_status.assert_called_once_with("c1", "2026-11", InvoiceStatus.SENT)
     assert [m["filename"] for m in result["messages"] if "filename" in m] == ["Author+Unsigned.pdf"]
     assert result["fsm_state"] is None
 
 
 @patch(f"{MOD}.GenerateInvoice")
-@patch(f"{MOD}.RepublicGateway")
 @patch(f"{MOD}.load_all_contractors", return_value=[])
 @patch(f"{MOD}.find_contractor_by_id")
-def test_rub_document_for_several_months_tells_the_admin_the_period(mock_find, _, mock_gw, mock_gen):
+def test_rub_document_for_several_months_tells_the_admin_the_period(mock_find, _, mock_gen):
     mock_find.return_value = _contractor(ContractorType.SAMOZANYATY)
     mock_find.return_value.currency = Currency.RUB
     mock_find.return_value.telegram = "42"
-    mock_gw.return_value.fetch_articles.return_value = []
     mock_gen.return_value.create_and_save.return_value = MagicMock(pdf_bytes=b"pdf", invoice=MagicMock(amount=30000))
-    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-10", "2026-11"], "invoice_default_amount": 30000}
+    fsm = {"invoice_contractor_id": "c1", "invoice_months": ["2026-10", "2026-11"],
+           "invoice_article_ids": [], "invoice_default_amount": 30000}
 
     result = handle("amount_input", {"text": "30000"}, {"user_id": 42, "fsm_data": fsm, "admin_ids": [ADMIN]})
 
@@ -398,3 +398,126 @@ def test_sign_doc_with_everything_invoiced_resends_the_document_still_unsigned(
     svc.resolve_existing.assert_called_once_with(contractor, "2026-10")
     mock_status.assert_called_once()
     assert result["messages"][0]["filename"] == "Author+Unsigned.pdf"
+
+
+@patch(f"{MOD}.update_invoice_status")
+@patch(f"{MOD}.GenerateInvoice")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_id")
+def test_amount_confirmed_in_a_chat_started_before_the_release(mock_find, _, mock_gen, __):
+    """The prompt was sent by the previous version: one month under the old key."""
+    contractor = _global_contractor()
+    mock_find.return_value = contractor
+    mock_gen.return_value.create_and_save.return_value = MagicMock(pdf_bytes=b"pdf", invoice=_invoice("2026-11", "draft"))
+    fsm = {"invoice_contractor_id": "c1", "invoice_month": "2026-11",
+           "invoice_article_ids": ["a1"], "invoice_default_amount": 100}
+
+    handle("amount_input", {"text": "ок"}, {"user_id": 42, "fsm_data": fsm})
+
+    mock_gen.return_value.create_and_save.assert_called_once_with(
+        contractor, "2026-11", Decimal(100), [ArticleEntry(article_id="a1")])
+
+
+# ── Signed PDF with several documents awaiting signature ─────────────
+
+SIGNED_PDF = {"file_b64": "cGRm", "mime": "application/pdf", "filename": "s.pdf"}
+
+
+@patch(f"{MOD}.update_invoice_status")
+@patch(f"{MOD}.DriveGateway")
+@patch(f"{MOD}.load_invoices")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id")
+def test_signed_pdf_with_two_sent_documents_asks_which_one(mock_find, _, mock_invoices, mock_drive, mock_status):
+    """A document for several months and one more proforma are both out: guessing would sign the wrong row."""
+    mock_find.return_value = _global_contractor()
+    mock_invoices.return_value = [_invoice("2026-10", InvoiceStatus.SENT), _invoice("2026-11", InvoiceStatus.SENT)]
+
+    result = handle("document", SIGNED_PDF, {"user_id": 42, "admin_ids": [ADMIN]})
+
+    assert _button_data(result) == ["signed:2026-10", "signed:2026-11"]
+    assert result["fsm_data"] == {"pending_signed": {"file_b64": "cGRm", "filename": "s.pdf"}}
+    assert "side_messages" not in result
+    mock_drive.return_value.upload_invoice_pdf.assert_not_called()
+    mock_status.assert_not_called()
+
+
+@patch(f"{MOD}.update_invoice_status")
+@patch(f"{MOD}.DriveGateway")
+@patch(f"{MOD}.load_invoices")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id")
+def test_signed_pdf_goes_to_the_document_the_contractor_chose(mock_find, _, mock_invoices, mock_drive, mock_status):
+    contractor = _global_contractor()
+    mock_find.return_value = contractor
+    mock_invoices.return_value = [_invoice("2026-10", InvoiceStatus.SENT), _invoice("2026-11", InvoiceStatus.SENT)]
+    mock_drive.return_value.upload_invoice_pdf.return_value = "https://drive/signed"
+    ctx = {"user_id": 42, "admin_ids": [ADMIN],
+           "fsm_data": {"pending_signed": {"file_b64": "cGRm", "filename": "s.pdf"}}}
+
+    result = handle("signed_month_callback", {"callback_data": "signed:2026-10"}, ctx)
+
+    mock_drive.return_value.upload_invoice_pdf.assert_called_once_with(contractor, "2026-10", "s.pdf", b"pdf")
+    mock_status.assert_called_once_with("c1", "2026-10", InvoiceStatus.SIGNED)
+    assert result["side_messages"][0]["data"]["drive_link"] == "https://drive/signed"
+    assert result["fsm_data"] == {}
+
+
+@patch(f"{MOD}.update_invoice_status")
+@patch(f"{MOD}.DriveGateway")
+@patch(f"{MOD}.load_invoices", return_value=[])
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id")
+def test_signed_month_button_without_a_pending_file_saves_nothing(mock_find, _, __, mock_drive, mock_status):
+    mock_find.return_value = _global_contractor()
+
+    result = handle("signed_month_callback", {"callback_data": "signed:2026-10"}, {"user_id": 42, "fsm_data": {}})
+
+    mock_drive.return_value.upload_invoice_pdf.assert_not_called()
+    mock_status.assert_not_called()
+    assert "ещё раз" in result["messages"][0]["text"]
+
+
+# ── Redirects drop only an unsent draft of that one month ────────────
+
+
+def _redirect_removed(invoice, articles_of_month):
+    """An editor removes a redirected author; returns the delete_invoice mock."""
+    with patch(f"{MOD}.prev_month", return_value="2026-11"), \
+         patch(f"{MOD}.unredirect_in_budget"), \
+         patch(f"{MOD}.remove_redirect_rule", return_value=True), \
+         patch(f"{MOD}.find_redirect_rules_by_target", return_value=[]), \
+         patch(f"{MOD}.load_all_contractors", return_value=[]), \
+         patch(f"{MOD}.find_contractor_by_telegram_id", return_value=_global_contractor()), \
+         patch(f"{MOD}.load_invoices", return_value=[invoice]), \
+         patch(f"{MOD}.RepublicGateway") as republic, \
+         patch(f"{MOD}.delete_invoice") as delete:
+        republic.return_value.fetch_articles.return_value = [ArticleEntry(article_id=a) for a in articles_of_month]
+        handle("esrc_callback", {"callback_data": "esrc:rm:Автор"}, {"user_id": 42})
+    return delete
+
+
+def _invoice_with(status, article_ids):
+    invoice = _invoice("2026-11", status)
+    invoice.article_ids = article_ids
+    return invoice
+
+
+def test_redirect_change_drops_the_unsent_draft_of_the_month():
+    delete = _redirect_removed(_invoice_with(InvoiceStatus.DRAFT, ["a1"]), ["a1", "a2"])
+
+    delete.assert_called_once_with("c1", "2026-11")
+
+
+@pytest.mark.parametrize("status", [InvoiceStatus.SENT, InvoiceStatus.SIGNED, InvoiceStatus.PAID])
+def test_redirect_change_keeps_a_document_already_out(status):
+    delete = _redirect_removed(_invoice_with(status, ["a1"]), ["a1"])
+
+    delete.assert_not_called()
+
+
+def test_redirect_change_keeps_a_draft_for_several_months():
+    """The November row also lists October's article: deleting it would lose October."""
+    delete = _redirect_removed(_invoice_with(InvoiceStatus.DRAFT, ["oct-1", "nov-1"]), ["nov-1"])
+
+    delete.assert_not_called()

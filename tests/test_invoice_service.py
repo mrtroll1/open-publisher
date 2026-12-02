@@ -67,8 +67,13 @@ def _invoice(month, article_ids=()):
                    currency=Currency.EUR, article_ids=list(article_ids))
 
 
+def _budgets(by_month):
+    """Budget sheets by month: {month: {name: (eur, rub, note)}}; a month without a sheet is empty."""
+    return lambda month: by_month.get(month, {})
+
+
 def _published(by_month):
-    """Republic answers with the articles of the asked month; the default rate prices them (no budget sheets)."""
+    """Republic answers with the articles of the asked month."""
     gateway = MagicMock()
     gateway.fetch_articles.side_effect = lambda _c, month: [ArticleEntry(article_id=a) for a in by_month.get(month, [])]
     return gateway
@@ -93,8 +98,9 @@ class TestPrepareUnpaid:
         assert (data.months, data.default_amount, data.article_ids) == (["2026-11"], 200, ["a1", "a2"])
         assert data.explanation == "Сумма: 200€"
 
-    def test_several_months_become_one_sum_with_a_line_per_month(self, mock_gw, _budget):
+    def test_several_months_become_one_sum_with_a_line_per_month(self, mock_gw, mock_budget):
         mock_gw.return_value = _published({"2026-09": ["a1", "a2"], "2026-11": ["a3"]})
+        mock_budget.side_effect = _budgets({"2026-09": {"author": (200, 0, "")}})
 
         data = InvoiceService().prepare_unpaid(self.author, self.MONTHS, [])
 
@@ -118,11 +124,27 @@ class TestPrepareUnpaid:
 
         assert InvoiceService().prepare_unpaid(self.author, self.MONTHS, [combined]) is None
 
-    def test_flat_rate_month_without_articles_is_covered_by_a_later_invoice(self, mock_gw, mock_budget):
+    def test_earlier_month_outside_its_budget_is_not_a_debt(self, mock_gw, mock_budget):
+        """Prod data: the default rate turned old articles of people absent from those budgets into 'debts'."""
+        mock_gw.return_value = _published({"2026-08": ["a1"], "2026-09": ["a2"], "2026-10": ["a3"], "2026-11": ["a4"]})
+        mock_budget.side_effect = _budgets({
+            "2026-08": {"someone else": (300, 0, "")},  # not in the budget
+            "2026-09": {"author": (0, 15000, "")},  # in it, but nothing in the contractor's currency
+            "2026-10": {"author": (250, 0, "")},
+        })
+
+        data = InvoiceService().prepare_unpaid(self.author, self.MONTHS, [])
+
+        assert data.months == ["2026-10", "2026-11"]
+        assert data.default_amount == 250 + 100  # October from its budget; November, just finished, by default rate
+        assert data.article_ids == ["a3", "a4"]
+
+    def test_earlier_month_without_articles_is_not_a_debt_even_when_budgeted(self, mock_gw, mock_budget):
+        """No articles may be a flat rate or Republic not answering: only the month just finished is taken on trust."""
         mock_gw.return_value = _published({})
         mock_budget.return_value = {"author": (500, 0, "")}
 
-        data = InvoiceService().prepare_unpaid(self.author, self.MONTHS, [_invoice("2026-10")])
+        data = InvoiceService().prepare_unpaid(self.author, self.MONTHS, [])
 
         assert data.months == ["2026-11"]
         assert data.default_amount == 500
@@ -140,4 +162,18 @@ def test_batch_for_an_earlier_month_skips_work_already_inside_a_combined_invoice
     result = GenerateBatchInvoices(_published({"2026-10": ["a1"]}), generate).execute([author, other], "2026-10")
 
     assert [call.args[0] for call in generate.create_and_save.call_args_list] == [other]
-    assert result.errors == ["Author: публикации за 2026-10 уже вошли в другой счёт"]
+    assert result.errors == ["Author: 2026-10 уже закрыт более поздним счётом"]
+
+
+@patch("backend.commands.invoice.batch.load_all_amounts", return_value={"author": (500, 0, "")})
+@patch("backend.commands.invoice.batch.load_invoices")
+def test_batch_for_an_earlier_month_skips_flat_rate_with_a_later_invoice(mock_invoices, _budget):
+    """No articles to compare: a later document of the contractor is taken as covering the month."""
+    mock_invoices.return_value = [_invoice("2026-11")]
+    author = MagicMock(id="c1", display_name="Author", currency=Currency.EUR, type=ContractorType.GLOBAL)
+    generate = MagicMock()
+
+    result = GenerateBatchInvoices(_published({}), generate).execute([author], "2026-10")
+
+    generate.create_and_save.assert_not_called()
+    assert result.errors == ["Author: 2026-10 уже закрыт более поздним счётом"]

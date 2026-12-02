@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from backend.commands.invoice.prepare import PreparedInvoice, prepare_existing_invoice
-from backend.commands.invoice.resolve_amount import fmt_money, plural_ru, resolve_amount
+from backend.commands.invoice.resolve_amount import budgeted_amount, fmt_money, plural_ru, resolve_amount
 from backend.config import DRIVE_FOLDER_GLOBAL, DRIVE_FOLDER_RU
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
@@ -47,7 +47,8 @@ class InvoiceService:
 
     def prepare_unpaid(self, contractor, months, invoices):
         """One sum for every month in `months` whose work is in none of the contractor's `invoices` yet."""
-        unpaid = [data for m in months if (data := self._unbilled_month(contractor, m, invoices))]
+        unpaid = [data for m in months
+                  if (data := self._unbilled_month(contractor, m, invoices, is_last=m == months[-1]))]
         if len(unpaid) < 2:
             return unpaid[0] if unpaid else None
         total = sum(d.default_amount for d in unpaid)
@@ -59,18 +60,31 @@ class InvoiceService:
             num_articles=num, pub_word=self._pub_word(num), months=[d.months[0] for d in unpaid],
         )
 
-    def _unbilled_month(self, contractor, month, invoices):
-        """A month is billed by its own invoice or by a later one that lists its articles (one document, several months)."""
+    def billed_elsewhere(self, month, articles, invoices):
+        """A month without its own row is billed by a document for several months that lists its articles.
+
+        With no articles to compare (flat rate, or Republic did not answer) any later document counts.
+        """
+        if articles:
+            billed = {a for i in invoices for a in i.article_ids}
+            return any(a.article_id in billed for a in articles)
+        return any(i.month > month for i in invoices)
+
+    def _unbilled_month(self, contractor, month, invoices, *, is_last):
+        """What the contractor is owed for a month that no invoice of theirs covers.
+
+        The default rate per article is a guess for the month just finished, as it always was.
+        An earlier month counts only on evidence: articles and an amount in that month's budget sheet.
+        """
         if any(i.month == month for i in invoices):
             return None
         articles = RepublicGateway().fetch_articles(contractor, month)
-        if articles:
-            billed = {a for i in invoices for a in i.article_ids}
-            if any(a.article_id in billed for a in articles):
-                return None
-        elif any(i.month > month for i in invoices):
+        if self.billed_elsewhere(month, articles, invoices):
             return None
-        default_amount, explanation = resolve_amount(load_all_amounts(month), contractor, len(articles))
+        budget = load_all_amounts(month)
+        if not is_last and not (articles and budgeted_amount(budget, contractor)):
+            return None
+        default_amount, explanation = resolve_amount(budget, contractor, len(articles))
         if not default_amount:
             return None
         return self._build_new_data(articles, default_amount, explanation, month)

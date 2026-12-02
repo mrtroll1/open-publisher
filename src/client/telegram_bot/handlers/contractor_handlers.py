@@ -37,6 +37,7 @@ __all__ = [
     "handle_receipt_month_callback",
     "handle_receipt_photo",
     "handle_sign_doc",
+    "handle_signed_month_callback",
     "handle_start",
     "handle_start_callback",
     "handle_type_selection",
@@ -253,6 +254,10 @@ async def handle_ask_admin_callback(callback: CallbackQuery, state: FSMContext) 
 
 async def handle_receipt_month_callback(callback: CallbackQuery, state: FSMContext) -> None:
     await _interact_callback(callback, state, "receipt_month_callback")
+
+
+async def handle_signed_month_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    await _interact_callback(callback, state, "signed_month_callback")
 
 
 # ── Files ────────────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from backend.commands.invoice.generate import GenerateInvoice
+from backend.commands.invoice.service import InvoiceService
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
 from backend.infrastructure.repositories.sheets.invoice_repo import load_invoices
@@ -49,14 +50,13 @@ class GenerateBatchInvoices:
         """Generate invoices for all contractors that have a budget entry and no existing invoice."""
         invoices = load_invoices()
         to_generate = self._pending_contractors(contractors, month, invoices)
-        # A document for several months is the row of its last month: its articles are billed in the earlier ones too
-        billed = {(inv.contractor_id, article_id) for inv in invoices for article_id in inv.article_ids}
         result = BatchResult(total=len(to_generate))
         done = 0
 
         for contractor, amount_int in to_generate:
+            own = [inv for inv in invoices if inv.contractor_id == contractor.id]
             try:
-                self._generate_one(contractor, month, amount_int, result, billed, debug=debug)
+                self._generate_one(contractor, month, amount_int, result, own, debug=debug)
             finally:
                 done += 1
                 if on_progress:
@@ -90,7 +90,7 @@ class GenerateBatchInvoices:
 
     def _generate_one(  # noqa: PLR0913
         self, contractor: Contractor, month: str, amount_int: int,
-        result: BatchResult, billed: set[tuple[str, str]], *, debug: bool,
+        result: BatchResult, own_invoices: list[Invoice], *, debug: bool,
     ) -> None:
         """Generate a single invoice, updating result in place."""
         try:
@@ -98,8 +98,9 @@ class GenerateBatchInvoices:
         except Exception as e:
             result.errors.append(f"{contractor.display_name}: ошибка API ({e})")
             return
-        if any((contractor.id, a.article_id) in billed for a in articles):
-            result.errors.append(f"{contractor.display_name}: публикации за {month} уже вошли в другой счёт")
+        if InvoiceService().billed_elsewhere(month, articles, own_invoices):
+            # a document for several months is the row of its last month
+            result.errors.append(f"{contractor.display_name}: {month} уже закрыт более поздним счётом")
             return
 
         try:

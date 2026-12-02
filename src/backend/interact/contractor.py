@@ -13,6 +13,7 @@ from backend.commands.contractor.registration import RegistrationParser
 from backend.commands.contractor.validate import soft_warnings as soft_contractor_warnings
 from backend.commands.contractor.validate import validate_fields as validate_contractor_fields
 from backend.commands.invoice.generate import GenerateInvoice
+from backend.commands.invoice.resolve_amount import fmt_money
 from backend.commands.invoice.service import DeliveryAction, InvoiceService
 from backend.config import ADMIN_TELEGRAM_TAG, PRODUCT_NAME
 from backend.infrastructure.gateways.drive_gateway import DriveGateway
@@ -50,6 +51,7 @@ from backend.interact.helpers import (
 )
 from backend.models import (
     CONTRACTOR_CLASS_BY_TYPE,
+    ArticleEntry,
     ContractorType,
     Currency,
     GlobalContractor,
@@ -271,7 +273,8 @@ class ContractorHandlers:
                 f"Если публикации посчитаны неверно — я передам ваше сообщение {ADMIN_TELEGRAM_TAG}.",
                 keyboard=[_ASK_ADMIN_ROW],
             )], fsm_data={**fsm_data, "pending_question": text})
-        return self._generate_contractor_invoice(contractor, fsm_data["invoice_months"], amount, ctx)
+        months = fsm_data.get("invoice_months") or [fsm_data["invoice_month"]]
+        return self._generate_contractor_invoice(contractor, months, fsm_data["invoice_article_ids"], amount, ctx)
 
     def update_payment_data(self, _payload: Payload, ctx: InteractContext) -> dict:
         contractor, _ = self._get_contractor(ctx["user_id"])
@@ -377,15 +380,25 @@ class ContractorHandlers:
         if isinstance(contractor, SamozanyatyContractor) and payload.get("file_b64"):
             return self._handle_receipt_upload(contractor, payload, ctx)
         # GlobalContractor: signed PDF upload
-        sender_info = contractor.display_name if contractor else f"TG#{user_id}"
         drive_link = self._handle_pdf_upload(contractor, payload, ctx.get("progress"))
         if isinstance(drive_link, dict):
             return drive_link
-        admin_ids = ctx.get("admin_ids", [])
-        sides = [side_msg(aid, data={"type": DT.DOCUMENT_RECEIVED, "sender": sender_info,
-                                     "drive_link": drive_link})
-                 for aid in admin_ids if aid != user_id]
-        return respond([msg("Спасибо! Документ получен.")], side_messages=sides)
+        return self._document_received(contractor, drive_link, ctx)
+
+    def signed_month_callback(self, payload: Payload, ctx: InteractContext) -> dict:
+        """The contractor said which of several sent documents the signed PDF belongs to."""
+        month = payload.get("callback_data", "").removeprefix("signed:")
+        contractor, _ = self._get_contractor(ctx["user_id"])
+        pending = ctx.get("fsm_data", {}).get("pending_signed")
+        if not contractor or not pending:
+            return respond([msg("Сессия истекла. Пожалуйста, отправьте документ ещё раз.")], fsm_data={})
+        if month not in [i.month for i in self._sent_invoices(contractor.id)]:
+            return respond([msg(f"Документ за {month} уже подписан или не найден.")], fsm_data={})
+        link = self._save_signed_pdf(contractor, month, pending["filename"],
+                                     base64.b64decode(pending["file_b64"]), ctx.get("progress"))
+        result = self._document_received(contractor, link, ctx)
+        result["fsm_data"] = {}
+        return result
 
     def non_document(self, _payload: Payload, ctx: InteractContext) -> dict:
         if ctx.get("fsm_state") is not None:
@@ -702,12 +715,15 @@ class ContractorHandlers:
             return None
         return Decimal(re.sub(r"\s", "", number.group(1)) + (number.group(2) or "").replace(",", "."))
 
-    def _generate_contractor_invoice(self, contractor, months, amount, ctx):
-        """One document for all `months`; in the invoices sheet it is the row of the last one."""
+    def _generate_contractor_invoice(self, contractor, months, article_ids, amount, ctx):
+        """One document for all `months`; in the invoices sheet it is the row of the last one.
+
+        The articles are the ones the amount was shown for: asking Republic again could return fewer,
+        and a month whose articles are missing from the row would be billed a second time.
+        """
         if ctx.get("progress"):
             ctx["progress"].emit("generate_invoice", f"Генерирую документ для {contractor.display_name}")
-        republic = RepublicGateway()
-        articles = [a for m in months for a in republic.fetch_articles(contractor, m)]
+        articles = [ArticleEntry(article_id=a, role_code=contractor.role_code) for a in article_ids]
         try:
             result = GenerateInvoice().create_and_save(contractor, months[-1], amount, articles)
         except Exception as e:
@@ -799,7 +815,7 @@ class ContractorHandlers:
     def _finalize_editor_source(self, source_name, editor):
         month = prev_month()
         add_redirect_rule(source_name, editor.id)
-        delete_invoice(editor.id, month)
+        self._drop_stale_draft(editor, month)
         redirect_in_budget(source_name, editor, month)
         rules = find_redirect_rules_by_target(editor.id)
         text, keyboard = self._editor_keyboard(rules)
@@ -809,11 +825,25 @@ class ContractorHandlers:
     def _remove_editor_source(self, source_name, contractor):
         month = prev_month()
         if remove_redirect_rule(source_name, contractor.id):
-            delete_invoice(contractor.id, month)
+            self._drop_stale_draft(contractor, month)
             unredirect_in_budget(source_name, contractor, month)
         rules = find_redirect_rules_by_target(contractor.id)
         text, keyboard = self._editor_keyboard(rules)
         return respond([msg(text, keyboard=keyboard)])
+
+    def _drop_stale_draft(self, contractor, month):
+        """A redirect changes the month's amount, so its draft is dropped to be made anew.
+
+        Only a draft for that month alone: a document already sent, signed or paid stays,
+        and so does one that also covers earlier months (it lists articles from outside the month).
+        """
+        draft = next((i for i in self._own_invoices(contractor)
+                      if i.month == month and i.status == InvoiceStatus.DRAFT), None)
+        if not draft:
+            return
+        of_month = {a.article_id for a in RepublicGateway().fetch_articles(contractor, month)}
+        if set(draft.article_ids) <= of_month:
+            delete_invoice(contractor.id, month)
 
     def _verify_or_reject(self, contractor, user_id):
         if contractor.telegram and contractor.telegram != str(user_id):
@@ -836,19 +866,39 @@ class ContractorHandlers:
         return self._upload_signed_pdf(contractor, payload, progress)
 
     def _upload_signed_pdf(self, contractor, payload, progress):
-        content = base64.b64decode(payload["file_b64"])
-        month = self._month_awaiting_signature(contractor.id)
+        """The signed PDF belongs to the proforma we sent, not to whatever month is 'previous' today."""
+        filename = payload.get("filename", "document")
+        sent = self._sent_invoices(contractor.id)
+        if len(sent) > 1:
+            return self._ask_signed_month(contractor, sent, {"file_b64": payload["file_b64"], "filename": filename})
+        month = sent[0].month if sent else prev_month()
+        return self._save_signed_pdf(contractor, month, filename, base64.b64decode(payload["file_b64"]), progress)
+
+    def _sent_invoices(self, contractor_id: str) -> list:
+        return sorted((i for i in load_invoices()
+                       if i.contractor_id == contractor_id and i.status == InvoiceStatus.SENT),
+                      key=lambda i: i.month)
+
+    def _ask_signed_month(self, contractor, sent, pending: dict) -> dict:
+        buttons = [[{"text": f"{i.month} — {fmt_money(int(i.amount), contractor)}", "data": f"signed:{i.month}"}]
+                   for i in sent]
+        return respond([msg("У вас несколько документов на подписи. К какому относится этот файл?", keyboard=buttons)],
+                       fsm_data={"pending_signed": pending})
+
+    def _save_signed_pdf(self, contractor, month, filename, content, progress):
         if progress:
             progress.emit("upload_drive", "Загружаю документ на Google Drive")
-        link = DriveGateway().upload_invoice_pdf(contractor, month, payload.get("filename", "document"), content)
+        link = DriveGateway().upload_invoice_pdf(contractor, month, filename, content)
         update_invoice_status(contractor.id, month, InvoiceStatus.SIGNED)
         return link
 
-    def _month_awaiting_signature(self, contractor_id: str) -> str:
-        """The signed PDF belongs to the latest proforma we sent, not to whatever month is 'previous' today."""
-        sent = [i.month for i in load_invoices()
-                if i.contractor_id == contractor_id and i.status == InvoiceStatus.SENT]
-        return max(sent, default=prev_month())
+    def _document_received(self, contractor, drive_link, ctx):
+        user_id = ctx["user_id"]
+        sender_info = contractor.display_name if contractor else f"TG#{user_id}"
+        sides = [side_msg(aid, data={"type": DT.DOCUMENT_RECEIVED, "sender": sender_info,
+                                     "drive_link": drive_link})
+                 for aid in ctx.get("admin_ids", []) if aid != user_id]
+        return respond([msg("Спасибо! Документ получен.")], side_messages=sides)
 
     def _missing_receipt_months(self, contractor_id: str) -> list[str]:
         invoices = load_invoices()

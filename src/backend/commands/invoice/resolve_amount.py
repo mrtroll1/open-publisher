@@ -40,6 +40,12 @@ def resolve_amount(
     return amount, f"Сумма: {_fmt(amount)}{sym}"
 
 
+def budgeted_amount(budget_amounts: dict, contractor: Contractor) -> int:
+    """What the month's budget sheet holds for the contractor in their currency; 0 when they are not in it."""
+    eur, rub, _note = budget_amounts.get(contractor.display_name.lower().strip()) or (0, 0, "")
+    return eur if contractor.currency == Currency.EUR else rub
+
+
 def fmt_money(amount: int, contractor: Contractor) -> str:
     return f"{_fmt(amount)}{'€' if contractor.currency == Currency.EUR else '₽'}"
 

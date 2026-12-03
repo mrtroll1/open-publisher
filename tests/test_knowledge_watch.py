@@ -1,5 +1,6 @@
 """Weekly knowledge watch: schema drift, aged knowledge with prices or dates, failing SQL (REP-125)."""
 
+import ast
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,11 +19,14 @@ from backend.commands.knowledge_watch import (
     mentions_price_or_date,
     snapshot_of,
 )
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.embedding_gateway import MemoryUnavailableError
+from backend.infrastructure.gateways.query_gateway import QueryGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.interact.admin import AdminHandlers
 
-BOT = Path(__file__).parent.parent / "src" / "client" / "telegram_bot"
+SRC = Path(__file__).parent.parent / "src"
+BOT = SRC / "client" / "telegram_bot"
 
 
 class FakeGateway:
@@ -51,7 +55,7 @@ class FakeWatchDb:
         self.snapshots: list[dict] = []
         self.notifications: list[dict] = []
         self.aged: list[dict] = []
-        self.aged_calls: list[tuple] = []
+        self.reported: list[str] = []
         self.tool_errors: list[dict] = []
         self.knowledge: dict[str, list[dict]] = {}
 
@@ -67,11 +71,21 @@ class FakeWatchDb:
 
     def save_schema_snapshot(self, db, tables, draft=None):
         self.snapshots.append({"id": f"snap-{len(self.snapshots)}", "db": db, "tables": tables, "draft": draft,
-                               "knowledge_id": None})
+                               "claimed": False, "knowledge_id": None})
         return self.snapshots[-1]["id"]
 
     def get_schema_snapshot(self, snapshot_id):
         return next((s for s in self.snapshots if s["id"] == snapshot_id), None)
+
+    def claim_schema_draft(self, snapshot_id):
+        snapshot = self.get_schema_snapshot(snapshot_id)
+        if snapshot["claimed"]:
+            return False
+        snapshot["claimed"] = True
+        return True
+
+    def release_schema_draft(self, snapshot_id):
+        self.get_schema_snapshot(snapshot_id)["claimed"] = False
 
     def mark_schema_described(self, snapshot_id, knowledge_id):
         self.get_schema_snapshot(snapshot_id)["knowledge_id"] = knowledge_id
@@ -79,9 +93,12 @@ class FakeWatchDb:
     def create_notification(self, type, payload):
         self.notifications.append({"type": type, "payload": payload})
 
-    def list_aged_knowledge(self, months, since):
-        self.aged_calls.append((months, since))
-        return self.aged
+    def list_aged_knowledge(self, months):
+        """As the repository: what was reported is not returned again."""
+        return [e for e in self.aged if e["id"] not in self.reported]
+
+    def mark_knowledge_reported(self, entry_ids):
+        self.reported += entry_ids
 
     def list_tool_errors(self, tools, days):
         assert tools == SQL_TOOLS and days == 7
@@ -91,8 +108,10 @@ class FakeWatchDb:
         return self.knowledge.get(domain, [])
 
 
-OLD = {"subscription": {"id": "uuid", "status": "text", "legacy": "text"}, "old_prices": {"id": "uuid"}}
+_KEPT = {"user": {"id": "uuid"}, "payment_transaction": {"id": "uuid"}, "promo_code": {"id": "uuid"}}
+OLD = {**_KEPT, "subscription": {"id": "uuid", "status": "text", "legacy": "text"}, "old_prices": {"id": "uuid"}}
 NEW = {
+    **_KEPT,
     "subscription": {"id": "uuid", "status": "text", "cancelled_at": "timestamp with time zone"},
     "tribute_payment": {"id": "uuid", "amount": "numeric"},
 }
@@ -164,20 +183,21 @@ def test_changes_are_reported_with_a_draft_and_a_save_button(db):
     assert "- tribute_payment: id uuid, amount numeric" in snapshot["draft"]
     assert "- subscription: cancelled_at timestamp with time zone" in snapshot["draft"]
     assert "Удалены: таблица old_prices, колонка subscription.legacy." in snapshot["draft"]
-    assert "tribute_payment — платежи Tribute" in snapshot["draft"]
+    assert "(предположение по названиям, проверить): tribute_payment — платежи Tribute" in snapshot["draft"]
     assert snapshot["draft"] in text  # the admin confirms what he has seen
     assert db.notifications[0]["payload"]["buttons"] == [
         {"text": "Сохранить описание redefine", "callback_data": f"{SAVE_CALLBACK}{snapshot['id']}"},
     ]
     assert "subscription — текущая подписка" in llm.call.call_args.args[0]  # the model sees what is known
+    assert llm.call.call_args.kwargs["timeout"] == 60  # a silent model must not hang the watch
     assert found["schema_changes"] == 1
 
 
 def test_reported_change_is_not_reported_again(db):
     _seen(db, "redefine_db", OLD)
-    _watch(db, {"redefine_db": FakeGateway(NEW)}).run(None)
+    _watch(db, {"redefine_db": FakeGateway(NEW)}).run()
 
-    _watch(db, {"redefine_db": FakeGateway(NEW)}).run(None)
+    _watch(db, {"redefine_db": FakeGateway(NEW)}).run()
 
     assert len(db.notifications) == 1
 
@@ -186,7 +206,7 @@ def test_draft_lists_the_changes_when_the_model_fails(db):
     _seen(db, "redefine_db", OLD)
     llm = MagicMock(call=MagicMock(side_effect=RuntimeError("overloaded")))
 
-    _watch(db, {"redefine_db": FakeGateway(NEW)}, llm).run(None)
+    _watch(db, {"redefine_db": FakeGateway(NEW)}, llm).run()
 
     draft = db.snapshots[-1]["draft"]
     assert "- tribute_payment: id uuid, amount numeric" in draft
@@ -196,8 +216,9 @@ def test_draft_lists_the_changes_when_the_model_fails(db):
 def test_removals_need_no_model(db):
     _seen(db, "redefine_db", OLD)
     llm = MagicMock()
+    without_prices = {t: cols for t, cols in OLD.items() if t != "old_prices"}
 
-    _watch(db, {"redefine_db": FakeGateway({"subscription": OLD["subscription"]})}, llm).run(None)
+    _watch(db, {"redefine_db": FakeGateway(without_prices)}, llm).run()
 
     llm.call.assert_not_called()
     assert "В redefine удалены: таблица old_prices. Описать?" in _text(db)
@@ -207,7 +228,7 @@ def test_unreadable_schema_is_reported_and_keeps_the_old_snapshot(db):
     _seen(db, "republic_db", OLD)
     gateway = FakeGateway(error=ConnectionError("ssh tunnel is down\ntraceback…"))
 
-    _watch(db, {"republic_db": gateway}).run(None)
+    _watch(db, {"republic_db": gateway}).run()
 
     assert "Не удалось прочитать схему republic: ssh tunnel is down" in _text(db)
     assert "traceback" not in _text(db)
@@ -216,18 +237,68 @@ def test_unreadable_schema_is_reported_and_keeps_the_old_snapshot(db):
     assert gateway.closed
 
 
+@pytest.mark.parametrize(("answer", "reason"), [
+    ({}, "схема пуста"),                                  # grants revoked, search_path broken
+    ({"user": {"id": "uuid"}}, "пропало 4 из 5 таблиц"),  # a wrong database
+    ({t: cols for t, cols in OLD.items() if t not in ("user", "promo_code")}, "пропало 2 из 5 таблиц"),
+], ids=["empty", "other database", "over 30% gone"])
+def test_lost_access_is_not_taken_for_dropped_tables(db, answer, reason):
+    _seen(db, "redefine_db", OLD)
+    llm = MagicMock()
+
+    _watch(db, {"redefine_db": FakeGateway(answer)}, llm).run()
+
+    assert f"Не удалось прочитать схему redefine: {reason}" in _text(db)
+    assert db.latest_schema_snapshot("redefine_db") == OLD  # next week compares with the real schema
+    assert len(db.snapshots) == 1
+    assert not db.notifications[0]["payload"]["buttons"]  # nothing to save as «удалены»
+    llm.call.assert_not_called()
+
+
+def test_empty_schema_on_the_first_run_is_not_saved(db):
+    _watch(db, {"redefine_db": FakeGateway({})}).run()
+
+    assert not db.snapshots
+    assert "Не удалось прочитать схему redefine: схема пуста" in _text(db)
+
+
 def test_save_button_fits_telegram_callback_data():
     assert len(f"{SAVE_CALLBACK}7b85da98-932a-42c3-ada5-fa94a2c34a44".encode()) <= 64
 
 
-def test_long_message_fits_telegram_and_the_full_draft_is_kept(db):
-    _seen(db, "redefine_db", {})
-    wide = {f"table_{i}": {f"column_{j}": "text" for j in range(30)} for i in range(20)}
+def test_long_lists_in_the_summary_are_counted(db):
+    _seen(db, "redefine_db", {"t": {"id": "uuid"}})
+    grown = {"t": {"id": "uuid", **{f"column_{i}": "text" for i in range(12)}}}
 
-    _watch(db, {"redefine_db": FakeGateway(wide)}).run(None)
+    _watch(db, {"redefine_db": FakeGateway(grown)}).run()
 
-    assert len(_text(db)) <= 4096
+    summary = _text(db).splitlines()[2]
+    assert summary == ("В redefine новые колонки: " + ", ".join(f"t.column_{i}" for i in range(8))
+                       + " и ещё 4. Описать?")
+
+
+def test_big_schema_change_never_cuts_aged_entries_and_errors(db):
+    """Aged entries are shown once: a long schema section must not push them out of the message."""
+    _seen(db, "redefine_db", {"t": {"id": "uuid"}})
+    _seen(db, "republic_db", {"t": {"id": "uuid"}})
+    wide = {"t": {"id": "uuid"}, **{f"table_{i}": {f"column_{j}": "text" for j in range(30)} for i in range(20)}}
+    db.aged = [{"id": f"00000000-0000-0000-0000-0000000000{i:02d}", "domain": "payments",
+                "title": "Цена " + "очень длинный заголовок " * 5, "content": "100 ₽"} for i in range(10)]
+    db.tool_errors = [{"run_id": f"run-{i}", "tool": "sql_read", "error": f"ошибка {i} " + "x" * 300}
+                      for i in range(5)]
+
+    found = _watch(db, {"redefine_db": FakeGateway(wide), "republic_db": FakeGateway(wide)}).run()
+
+    text = _text(db)
+    assert len(text) <= 4096
+    assert "В redefine новые таблицы: table_0" in text and "В republic новые таблицы: table_0" in text
+    assert text.count("(по кнопке сохранится целиком)") == 2
     assert "table_19" in db.snapshots[-1]["draft"]
+    assert all(e["id"] in text for e in db.aged)
+    assert db.reported == [e["id"] for e in db.aged]
+    assert all(f"• sql_read ×1: ошибка {i} " in text for i in range(5))
+    assert text.endswith("x")  # the last error line is whole
+    assert found["aged"] == 10
 
 
 # ── Weekly schedule ──────────────────────────────────────────────────
@@ -246,7 +317,7 @@ def test_runs_once_a_week(db):
     assert len(db.runs) == 2
 
 
-def test_failed_run_is_not_retried_on_the_next_tick(db):
+def test_failed_run_is_not_retried_on_the_next_check(db):
     db.list_tool_errors = MagicMock(side_effect=RuntimeError("db is down"))
     watch = _watch(db, {})
 
@@ -254,6 +325,34 @@ def test_failed_run_is_not_retried_on_the_next_tick(db):
         watch.run_if_due()
 
     assert len(db.runs) == 1
+
+
+def test_watch_has_its_own_background_task_apart_from_goal_monitor():
+    """Reading schemas over SSH and asking the model may take minutes: GoalMonitor must not wait for it."""
+    tree = ast.parse((SRC / "backend" / "run.py").read_text())
+    loops = {n.name: ast.unparse(n) for n in tree.body if isinstance(n, ast.AsyncFunctionDef)}
+
+    assert "KnowledgeWatch" not in loops["_goal_monitor_loop"]
+    assert "watch.run_if_due" in loops["_knowledge_watch_loop"]
+    assert "create_task(_knowledge_watch_loop())" in loops["lifespan"]
+
+
+def test_unreachable_database_and_silent_model_time_out():
+    connect = MagicMock()
+    gateway = QueryGateway("ssh-host", "user", "key", db_host="db", db_port=5432, db_name="redefine",
+                           db_user="ro", db_pass="secret")
+    gateway._tunnel = MagicMock(is_active=True, local_bind_port=5433)
+    with patch("backend.infrastructure.gateways.query_gateway.psycopg2.connect", connect):
+        gateway._ensure_conn()
+    assert connect.call_args.kwargs["connect_timeout"] == 10
+
+    llm = ClaudeGateway.__new__(ClaudeGateway)
+    llm._model, llm._client = "fast", MagicMock()
+    llm._client.messages.create.return_value = MagicMock(content=[MagicMock(type="text", text='{"a": 1}')])
+    assert llm.call("prompt", timeout=60) == {"a": 1}
+    assert llm._client.messages.create.call_args.kwargs["timeout"] == 60
+    llm.call("prompt")
+    assert "timeout" not in llm._client.messages.create.call_args.kwargs
 
 
 # ── Aged knowledge ───────────────────────────────────────────────────
@@ -285,59 +384,69 @@ def test_plain_text_is_not_noticed(text):
     assert not mentions_price_or_date(text)
 
 
-def test_aged_entries_with_prices_or_dates_are_listed(db):
+def test_aged_entries_with_prices_or_dates_are_listed_and_marked_as_shown(db):
     db.aged = [
         {"id": "id-1", "domain": "payments", "title": "Цены подписки", "content": "Месяц — 390 ₽"},
         {"id": "id-2", "domain": "editorial", "title": "Тон", "content": "Пиши коротко"},
         {"id": "id-3", "domain": "general", "title": "", "content": "С 1 марта работаем через Mailgun"},
     ]
 
-    found = _watch(db, {}, stale_months=6).run(None)
+    found = _watch(db, {}, stale_months=6).run()
 
     text = _text(db)
     assert "Записи старше 6 мес. с ценами или датами" in text
-    assert "• [payments] Цены подписки — id-1" in text
-    assert "• [general] С 1 марта работаем через Mailgun — id-3" in text
+    assert "• id-1 [payments] Цены подписки" in text
+    assert "• id-3 [general] С 1 марта работаем через Mailgun" in text
     assert "id-2" not in text
-    assert found["aged"] is True
+    assert db.reported == ["id-1", "id-3"]
+    assert found["aged"] == 2
 
 
-def test_aged_entries_are_asked_for_since_the_previous_run(db):
-    previous = datetime.now(UTC) - timedelta(days=8)
-    db.runs.append(previous)
+def test_entries_over_the_limit_come_in_the_next_message(db):
+    db.aged = [{"id": f"id-{i:02d}", "domain": "d", "title": f"Цена {i}", "content": "100 ₽"} for i in range(13)]
 
-    _watch(db, {}, stale_months=3).run_if_due()
+    _watch(db, {}).run()
 
-    assert db.aged_calls == [(3, previous)]
+    first = db.notifications[0]["payload"]["text"]
+    assert "id-09" in first and "id-10" not in first
+    assert "…и ещё 3 — в следующий раз" in first
+    assert db.reported == [f"id-{i:02d}" for i in range(10)]
 
+    _watch(db, {}).run()
 
-def test_long_list_of_aged_entries_is_counted_not_listed(db):
-    db.aged = [{"id": f"id-{i}", "domain": "d", "title": f"Цена {i}", "content": "100 ₽"} for i in range(20)]
+    second = db.notifications[1]["payload"]["text"]
+    assert all(f"id-{i}" in second for i in (10, 11, 12)) and "id-09" not in second
 
-    _watch(db, {}).run(None)
+    _watch(db, {}).run()
 
-    assert "id-14" in _text(db) and "id-15" not in _text(db)
-    assert "…и ещё 5" in _text(db)
+    assert len(db.notifications) == 2  # everything was shown: silence
 
 
 # ── SQL errors ───────────────────────────────────────────────────────
 
 
+def test_support_agents_sql_tools_are_watched_too():
+    """On prod the SQL of a week mostly runs through the support agent's sql_read."""
+    assert {"republic_db", "redefine_db", "agent_db", "describe_schema", "sql_read", "propose_write"} == set(SQL_TOOLS)
+    support = (SRC / "backend" / "commands" / "support_agent.py").read_text()
+    assert '_tool("sql_read"' in support and '"propose_write"' in support
+
+
 def test_sql_errors_are_counted_by_run_with_the_most_frequent_first(db):
     missing = 'column "cancelled" does not exist\nLINE 2: WHERE cancelled'
     db.tool_errors = [
-        {"run_id": "run-1", "tool": "redefine_db", "error": missing},
-        {"run_id": "run-1", "tool": "redefine_db", "error": missing},
-        {"run_id": "run-2", "tool": "redefine_db", "error": missing},
+        {"run_id": "run-1", "tool": "sql_read", "error": missing},
+        {"run_id": "run-1", "tool": "sql_read", "error": missing},
+        {"run_id": "run-2", "tool": "sql_read", "error": missing},
         {"run_id": "run-2", "tool": "republic_db", "error": 'relation "articles" does not exist'},
     ]
 
-    found = _watch(db, {}).run(None)
+    found = _watch(db, {}).run()
 
     lines = _text(db).splitlines()
     assert "SQL-инструменты за неделю: запусков с ошибкой — 2, ошибок — 4. Чему доучить:" in lines
     assert lines[-2:] == [
-        '• redefine_db ×3: column "cancelled" does not exist',
+        '• sql_read ×3: column "cancelled" does not exist',
         '• republic_db ×1: relation "articles" does not exist',
     ]
     assert found["sql_errors"] is True
@@ -349,7 +458,7 @@ def test_nothing_found_means_no_message(db):
     found = _watch(db, {"redefine_db": FakeGateway(NEW)}).run_if_due()
 
     assert not db.notifications
-    assert found == {"schema_changes": 0, "aged": False, "sql_errors": False, "notified": False}
+    assert found == {"schema_changes": 0, "aged": 0, "sql_errors": False, "notified": False}
 
 
 # ── The button ───────────────────────────────────────────────────────
@@ -368,13 +477,14 @@ def _press(snapshot_id):
     return AdminHandlers().schema_describe({"snapshot_id": snapshot_id}, {})["messages"][0]["text"]
 
 
-def test_button_saves_the_draft_as_meta_knowledge_of_the_database(db, api):
+def test_button_saves_the_draft_as_searchable_knowledge_of_the_database(db, api):
+    """tier specific: the model's guess is found when asked about, not put into every prompt."""
     snapshot_id = db.save_schema_snapshot("redefine_db", NEW, "Изменения схемы базы redefine …")
 
     reply = _press(snapshot_id)
 
     api.retriever.store.assert_called_once_with(
-        "Изменения схемы базы redefine …", "redefine_db", "schema_watch", tier="meta", replace_duplicate=False,
+        "Изменения схемы базы redefine …", "redefine_db", "schema_watch", tier="specific", replace_duplicate=False,
     )
     assert db.get_schema_snapshot(snapshot_id)["knowledge_id"] == "entry-1"
     assert "redefine_db" in reply and "/kedit entry-1" in reply
@@ -387,7 +497,24 @@ def test_second_press_does_not_save_twice(db, api):
     reply = _press(snapshot_id)
 
     assert api.retriever.store.call_count == 1
-    assert reply == "Уже сохранено: entry-1"
+    assert reply == "Уже сохранено."
+
+
+def test_press_during_a_save_in_progress_does_not_save_twice(db, api):
+    """A double tap: the second press arrives while the first one waits for the embedding."""
+    snapshot_id = db.save_schema_snapshot("redefine_db", NEW, "черновик")
+    replies = []
+
+    def slow_store(*_args, **_kwargs):
+        replies.append(_press(snapshot_id))
+        return "entry-1"
+
+    api.retriever.store.side_effect = slow_store
+
+    _press(snapshot_id)
+
+    assert api.retriever.store.call_count == 1
+    assert replies == ["Уже сохранено."]
 
 
 def test_button_of_an_unknown_or_unchanged_snapshot_saves_nothing(db, api):
@@ -398,14 +525,29 @@ def test_button_of_an_unknown_or_unchanged_snapshot_saves_nothing(db, api):
     api.retriever.store.assert_not_called()
 
 
-def test_button_can_be_pressed_again_after_memory_was_unavailable(db, api):
+@pytest.mark.parametrize("failure", [MemoryUnavailableError(), RuntimeError("db is down")], ids=["memory", "other"])
+def test_button_can_be_pressed_again_after_a_failed_save(db, api, failure):
     snapshot_id = db.save_schema_snapshot("redefine_db", NEW, "черновик")
-    api.retriever.store.side_effect = MemoryUnavailableError
+    api.retriever.store.side_effect = failure
 
-    reply = _press(snapshot_id)
+    if isinstance(failure, MemoryUnavailableError):
+        assert _press(snapshot_id) == str(failure)
+    else:
+        with pytest.raises(RuntimeError):
+            _press(snapshot_id)
 
-    assert reply == str(MemoryUnavailableError())
-    assert db.get_schema_snapshot(snapshot_id)["knowledge_id"] is None
+    api.retriever.store.side_effect = None
+    assert "/kedit entry-1" in _press(snapshot_id)
+
+
+def test_claim_of_a_draft_is_one_conditional_update():
+    """Atomic in the database: of two concurrent presses only one changes the row."""
+    repo = (SRC / "backend" / "infrastructure" / "repositories" / "postgres" / "watch_repo.py").read_text()
+    claim = repo[repo.index("def claim_schema_draft"):repo.index("def release_schema_draft")]
+
+    assert "UPDATE schema_snapshots SET described_at = NOW()" in claim
+    assert "AND described_at IS NULL" in claim
+    assert "cur.rowcount == 1" in claim
 
 
 def test_store_keeps_similar_entries_when_asked_not_to_replace():
@@ -431,3 +573,12 @@ def test_bot_sends_the_message_and_routes_the_button_to_the_backend():
     assert f'dp.callback_query.register(schema_callback, lambda c: c.data and c.data.startswith("{SAVE_CALLBACK}"))' in main
     action = notifications.split('backend_client.interact("')[-1].split('"')[0]
     assert action == "schema_describe" and action in interact._HANDLERS
+
+
+def test_only_an_admin_can_press_the_button():
+    tree = ast.parse((BOT / "handlers" / "goal_notifications.py").read_text())
+    callback = ast.unparse(next(n for n in tree.body if getattr(n, "name", "") == "schema_callback"))
+
+    guard = "if not is_admin(callback.from_user.id):"
+    assert guard in callback
+    assert callback.index(guard) < callback.index("backend_client.interact")

@@ -107,16 +107,20 @@ class AdminHandlers:
         snapshot = db.get_schema_snapshot(snapshot_id)
         if not snapshot or not snapshot["draft"]:
             return respond([msg("Описание не найдено.")])
-        if snapshot["knowledge_id"]:
-            return respond([msg(f"Уже сохранено: {snapshot['knowledge_id']}")])
+        if not db.claim_schema_draft(snapshot_id):  # a double tap must not save two entries
+            return respond([msg("Уже сохранено.")])
         try:
-            # A schema change is a new fact, not a new version of last week's similar-looking entry.
-            entry_id = retriever.store(snapshot["draft"], snapshot["db"], "schema_watch", tier="meta",
+            # tier specific: found by search when the tables come up, not carried in every prompt —
+            # the draft holds a guess. Never a new version of last week's similar-looking entry.
+            entry_id = retriever.store(snapshot["draft"], snapshot["db"], "schema_watch", tier="specific",
                                        replace_duplicate=False)
-        except MemoryUnavailableError as e:
-            return respond([msg(str(e))])
+        except Exception as e:
+            db.release_schema_draft(snapshot_id)
+            if isinstance(e, MemoryUnavailableError):
+                return respond([msg(str(e))])
+            raise
         db.mark_schema_described(snapshot_id, entry_id)
-        return respond([msg(f"Сохранено в знания {snapshot['db']} (meta). Поправить текст: /kedit {entry_id}")])
+        return respond([msg(f"Сохранено в знания {snapshot['db']}. Поправить текст: /kedit {entry_id}")])
 
     def generate(self, payload: Payload, ctx: InteractContext) -> dict:
         text = payload.get("text", "").strip()

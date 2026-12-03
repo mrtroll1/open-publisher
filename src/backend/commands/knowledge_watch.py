@@ -22,12 +22,19 @@ logger = logging.getLogger(__name__)
 NOTIFICATION = "knowledge_watch"
 SAVE_CALLBACK = "schema:save:"
 WATCH_EVERY_DAYS = 7
-SQL_TOOLS = ["republic_db", "redefine_db", "agent_db", "describe_schema"]
+# The chat's SQL tools and the support agent's: both log their errors to run_logs the same way.
+SQL_TOOLS = ["republic_db", "redefine_db", "agent_db", "describe_schema", "sql_read", "propose_write"]
 
-_LISTED = 15            # aged entries named in the message, the rest are counted
+_NAMED = 8              # tables or columns named in the summary line, the rest are counted
+_LISTED = 10            # aged entries named in one message, the rest wait for the next one
 _TOP_ERRORS = 5
-_DRAFT_SHOWN = 1500     # the message shows this much of a draft, the button saves all of it
+_MAX_LOST = 0.3         # more tables than this gone at once is a failed read, not a migration
+_LLM_TIMEOUT = 60
 _TELEGRAM_LIMIT = 4000
+
+_HEADER = "Сторож знаний: итоги недели"
+_SAVE_HINT = "Кнопка сохраняет черновик как есть. Своё описание — обычным «запомни …»."
+_DRAFT_CUT = "…\n(по кнопке сохранится целиком)"
 
 _MONTHS = "январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр"
 _PRICE_OR_DATE = re.compile(
@@ -38,6 +45,10 @@ _PRICE_OR_DATE = re.compile(
     rf"|\b\d{{1,2}}\s+(?:{_MONTHS})|\b20\d{{2}}\s*(?:г\.|год)",
     re.IGNORECASE,
 )
+
+
+class SchemaUnreadableError(Exception):
+    """The answer does not look like the database's schema: saving it would wipe the snapshot."""
 
 
 def mentions_price_or_date(text: str) -> bool:
@@ -63,17 +74,25 @@ def diff_schemas(old: dict, new: dict) -> dict:
     return diff if any(diff.values()) else {}
 
 
+def _removed(diff: dict) -> list[str]:
+    columns = [f"колонка {t}.{c}" for t, cols in diff["removed_columns"].items() for c in cols]
+    return [f"таблица {t}" for t in diff["removed_tables"]] + columns
+
+
+def _some(names: list[str]) -> str:
+    more = len(names) - _NAMED
+    return ", ".join(names[:_NAMED]) + (f" и ещё {more}" if more > 0 else "")
+
+
 def _summary(name: str, diff: dict) -> str:
-    """«В redefine новые таблицы: …; новые колонки: …; удалены: …. Описать?»"""
+    """«В redefine новые таблицы: …; новые колонки: …; удалены: …. Описать?» — long lists are counted."""
     parts = []
     if diff["new_tables"]:
-        parts.append("новые таблицы: " + ", ".join(diff["new_tables"]))
+        parts.append("новые таблицы: " + _some(list(diff["new_tables"])))
     if diff["new_columns"]:
-        parts.append("новые колонки: " + ", ".join(f"{t}.{c}" for t, cols in diff["new_columns"].items() for c in cols))
-    removed = [f"таблица {t}" for t in diff["removed_tables"]]
-    removed += [f"колонка {t}.{c}" for t, cols in diff["removed_columns"].items() for c in cols]
-    if removed:
-        parts.append("удалены: " + ", ".join(removed))
+        parts.append("новые колонки: " + _some([f"{t}.{c}" for t, cols in diff["new_columns"].items() for c in cols]))
+    if _removed(diff):
+        parts.append("удалены: " + _some(_removed(diff)))
     return f"В {name} " + "; ".join(parts) + ". Описать?"
 
 
@@ -84,10 +103,8 @@ def _facts(name: str, diff: dict) -> str:
         if tables:
             lines.append(f"{title}:")
             lines.extend(f"- {t}: " + ", ".join(f"{c} {kind}" for c, kind in cols.items()) for t, cols in tables.items())
-    removed = [f"таблица {t}" for t in diff["removed_tables"]]
-    removed += [f"колонка {t}.{c}" for t, cols in diff["removed_columns"].items() for c in cols]
-    if removed:
-        lines.append("Удалены: " + ", ".join(removed) + ".")
+    if _removed(diff):
+        lines.append("Удалены: " + ", ".join(_removed(diff)) + ".")
     return "\n".join(lines)
 
 
@@ -96,8 +113,8 @@ def _error_line(error: str) -> str:
     return stripped.splitlines()[0][:150] if stripped else ""
 
 
-def _cut(text: str, limit: int, tail: str) -> str:
-    return text if len(text) <= limit else text[:limit].rstrip() + tail
+def _cut(text: str, limit: int, tail: str = "…") -> str:
+    return text if len(text) <= limit else text[:max(limit - len(tail), 0)].rstrip() + tail
 
 
 class KnowledgeWatch:
@@ -114,35 +131,43 @@ class KnowledgeWatch:
         previous = self._db.last_knowledge_watch()
         if previous and datetime.now(UTC) - previous < timedelta(days=WATCH_EVERY_DAYS):
             return None
-        # Marked before the work: a failing run is retried next week, not on every tick.
+        # Marked before the work: a failing run is retried next week, not on every check.
         self._db.mark_knowledge_watch()
-        return self.run(previous)
+        return self.run()
 
-    def run(self, previous: datetime | None) -> dict:
-        sections, buttons, changed = self._schema_sections()
-        aged = self._aged_section(previous)
+    def run(self) -> dict:
+        schema, buttons = self._schema_sections()
+        aged, listed = self._aged_section()
         errors = self._errors_section()
-        sections += [s for s in (aged, errors) if s]
-        if sections:
-            text = _cut("Сторож знаний: итоги недели\n\n" + "\n\n".join(sections), _TELEGRAM_LIMIT, "…")
-            self._db.create_notification(NOTIFICATION, {"text": text, "buttons": buttons})
-        return {"schema_changes": changed, "aged": bool(aged), "sql_errors": bool(errors), "notified": bool(sections)}
+        # Aged entries and errors are short by construction and are never cut: what does not fit
+        # is the schema part, whose full text is in the draft the button saves.
+        fixed = [s for s in ([_SAVE_HINT] if buttons else []) + [aged, errors] if s]
+        if not (schema or fixed):
+            return {"schema_changes": 0, "aged": 0, "sql_errors": False, "notified": False}
+        room = _TELEGRAM_LIMIT - len(_HEADER) - sum(len(s) + 2 for s in fixed)
+        each = room // len(schema) - 2 if schema else 0
+        text = "\n\n".join([_HEADER, *(_cut(s, each, _DRAFT_CUT) for s in schema), *fixed])
+        self._db.create_notification(NOTIFICATION, {"text": text, "buttons": buttons})
+        shown = [entry_id for entry_id in listed if entry_id in text]
+        if shown:
+            self._db.mark_knowledge_reported(shown)
+        return {"schema_changes": len(buttons), "aged": len(shown), "sql_errors": bool(errors), "notified": True}
 
     # ── Schemas ──
 
-    def _schema_sections(self) -> tuple[list[str], list[dict], int]:
-        sections, buttons, changed = [], [], 0
+    def _schema_sections(self) -> tuple[list[str], list[dict]]:
+        sections, buttons = [], []
         for domain, gateway in self._create_gateways().items():
             name = domain.removesuffix("_db")
+            before = self._db.latest_schema_snapshot(domain)
             try:
-                current = snapshot_of(describe_schema(gateway))
+                current = self._read(gateway, before)
             except Exception as e:
-                logger.exception("Knowledge watch: could not read the schema of %s", name)
+                logger.warning("Knowledge watch: could not read the schema of %s", name, exc_info=True)
                 sections.append(f"Не удалось прочитать схему {name}: {_error_line(str(e))}")
                 continue
             finally:
                 gateway.close()
-            before = self._db.latest_schema_snapshot(domain)
             diff = diff_schemas(before, current) if before is not None else {}
             if not diff:
                 if before != current:  # the first snapshot, or only a type changed: saved without a message
@@ -150,13 +175,22 @@ class KnowledgeWatch:
                 continue
             draft = self._draft(domain, name, diff)
             snapshot_id = self._db.save_schema_snapshot(domain, current, draft)
-            shown = _cut(draft, _DRAFT_SHOWN, "…\n(по кнопке сохранится целиком)")
-            sections.append(f"{_summary(name, diff)}\nЧерновик записи в знания ({domain}, meta):\n{shown}")
+            sections.append(f"{_summary(name, diff)}\nЧерновик записи в знания ({domain}):\n{draft}")
             buttons.append({"text": f"Сохранить описание {name}", "callback_data": f"{SAVE_CALLBACK}{snapshot_id}"})
-            changed += 1
-        if buttons:
-            sections.append("Кнопка сохраняет черновик как есть. Своё описание — обычным «запомни …».")
-        return sections, buttons, changed
+        return sections, buttons
+
+    @staticmethod
+    def _read(gateway, before: dict | None) -> dict:
+        """The schema now. An empty answer or a third of the tables gone means lost access
+        (grants, search_path, a wrong database): the old snapshot must survive it."""
+        current = snapshot_of(describe_schema(gateway))
+        if not current:
+            raise SchemaUnreadableError("схема пуста — похоже на сбой доступа, снимок не обновлён")
+        lost = [t for t in before or {} if t not in current]
+        if len(lost) > len(before or {}) * _MAX_LOST:
+            raise SchemaUnreadableError(
+                f"пропало {len(lost)} из {len(before)} таблиц — похоже на сбой доступа, снимок не обновлён")
+        return current
 
     def _draft(self, domain: str, name: str, diff: dict) -> str:
         facts = _facts(name, diff)
@@ -167,7 +201,7 @@ class KnowledgeWatch:
             "DB": name, "CHANGES": facts, "KNOWN": known or "(ничего)",
         })
         try:
-            description = self._llm.call(prompt).get("description", "").strip()
+            description = self._llm.call(prompt, timeout=_LLM_TIMEOUT).get("description", "").strip()
         except Exception:
             logger.exception("Knowledge watch: no description for %s, the draft lists the changes only", name)
             return facts
@@ -175,19 +209,21 @@ class KnowledgeWatch:
 
     # ── Aged knowledge ──
 
-    def _aged_section(self, previous: datetime | None) -> str:
+    def _aged_section(self) -> tuple[str, list[str]]:
+        """The section and the ids named in it. Entries over the limit are not named and come next week."""
         aged = [
-            e for e in self._db.list_aged_knowledge(self._stale_months, previous)
+            e for e in self._db.list_aged_knowledge(self._stale_months)
             if mentions_price_or_date(e["content"])
         ]
         if not aged:
-            return ""
+            return "", []
+        listed = aged[:_LISTED]
         lines = [f"Записи старше {self._stale_months} мес. с ценами или датами — проверить, не устарели ли:"]
-        lines += [f"• [{e['domain']}] {e['title'] or e['content'][:60]} — {e['id']}" for e in aged[:_LISTED]]
-        if len(aged) > _LISTED:
-            lines.append(f"…и ещё {len(aged) - _LISTED}")
+        lines += [_cut(f"• {e['id']} [{e['domain']}] {e['title'] or e['content'][:60]}", 140) for e in listed]
+        if len(aged) > len(listed):
+            lines.append(f"…и ещё {len(aged) - len(listed)} — в следующий раз")
         lines.append("Исправить: /kedit <id>, убрать: /forget <id>.")
-        return "\n".join(lines)
+        return "\n".join(lines), [e["id"] for e in listed]
 
     # ── SQL errors ──
 

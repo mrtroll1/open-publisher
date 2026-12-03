@@ -38,9 +38,13 @@ class ClaudeGateway:
             response = self._create(model or CLAUDE_MODEL_SMART, messages, tools=[_WEB_SEARCH_TOOL])
         return self._text(response)
 
-    def call(self, prompt: str, model: str | None = None) -> dict:
-        """Send a prompt and return parsed JSON from the response."""
-        response = self._create(model or self._model, [{"role": "user", "content": prompt}])
+    def call(self, prompt: str, model: str | None = None, timeout: float | None = None) -> dict:
+        """Send a prompt and return parsed JSON from the response.
+
+        `timeout` (seconds per attempt) is for background jobs that must not wait the SDK's ten minutes.
+        """
+        limits = {"timeout": timeout} if timeout else {}
+        response = self._create(model or self._model, [{"role": "user", "content": prompt}], **limits)
         return self._extract_json(self._text(response))
 
     def call_with_tools(self, system_prompt: str, messages: list[dict],

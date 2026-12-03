@@ -47,31 +47,52 @@ class WatchRepo(BasePostgresRepo):
             return None
         return {"db": row[0], "draft": row[1], "knowledge_id": str(row[2]) if row[2] else None}
 
+    def claim_schema_draft(self, snapshot_id: str) -> bool:
+        """Take the draft for saving. Only the first of concurrent presses gets True."""
+        with self._cursor() as cur:
+            cur.execute(
+                """UPDATE schema_snapshots SET described_at = NOW()
+                   WHERE id = %s AND draft IS NOT NULL AND described_at IS NULL""",
+                (snapshot_id,),
+            )
+            return cur.rowcount == 1
+
+    def release_schema_draft(self, snapshot_id: str) -> None:
+        """The save failed: the button works again."""
+        with self._cursor() as cur:
+            cur.execute("UPDATE schema_snapshots SET described_at = NULL WHERE id = %s", (snapshot_id,))
+
     def mark_schema_described(self, snapshot_id: str, knowledge_id: str) -> None:
         with self._cursor() as cur:
             cur.execute("UPDATE schema_snapshots SET knowledge_id = %s WHERE id = %s", (knowledge_id, snapshot_id))
 
     # ── Digest sources ──
 
-    def list_aged_knowledge(self, months: int, since: datetime | None) -> list[dict]:
-        """Active entries last touched more than `months` ago.
-
-        With `since` (the previous run) — only those that crossed that age after it:
-        an entry is reported once, not every week.
-        """
+    def list_aged_knowledge(self, months: int) -> list[dict]:
+        """Active entries last touched more than `months` ago and not reported since that touch."""
         with self._cursor() as cur:
             cur.execute(
-                """SELECT id, domain, title, content
-                   FROM units_of_knowledge
-                   WHERE is_active = TRUE AND (expires_at IS NULL OR expires_at > NOW())
-                         AND domain <> %s
-                         AND COALESCE(updated_at, created_at) < NOW() - make_interval(months => %s)
-                         AND (%s::timestamptz IS NULL
-                              OR COALESCE(updated_at, created_at) >= %s::timestamptz - make_interval(months => %s))
-                   ORDER BY COALESCE(updated_at, created_at)""",
-                (DIGEST_DOMAIN, months, since, since, months),
+                """SELECT k.id, k.domain, k.title, k.content
+                   FROM units_of_knowledge k
+                   WHERE k.is_active = TRUE AND (k.expires_at IS NULL OR k.expires_at > NOW())
+                         AND k.domain <> %s
+                         AND COALESCE(k.updated_at, k.created_at) < NOW() - make_interval(months => %s)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM knowledge_watch_reported r
+                             WHERE r.knowledge_id = k.id AND r.reported_at > COALESCE(k.updated_at, k.created_at))
+                   ORDER BY COALESCE(k.updated_at, k.created_at)""",
+                (DIGEST_DOMAIN, months),
             )
             return [{"id": str(r[0]), "domain": r[1], "title": r[2], "content": r[3]} for r in cur.fetchall()]
+
+    def mark_knowledge_reported(self, entry_ids: list[str]) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """INSERT INTO knowledge_watch_reported (knowledge_id)
+                   SELECT unnest(%s::uuid[])
+                   ON CONFLICT (knowledge_id) DO UPDATE SET reported_at = NOW()""",
+                (entry_ids,),
+            )
 
     def list_tool_errors(self, tools: list[str], days: int) -> list[dict]:
         """Steps of the last `days` days where one of `tools` returned or raised an error."""

@@ -9,7 +9,7 @@ import os
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from telegram_bot import backend_client
-from telegram_bot.bot_helpers import bot, get_admin_ids
+from telegram_bot.bot_helpers import bot, get_admin_ids, is_admin
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,10 @@ async def checkpoint_callback(callback) -> None:
 
 
 async def schema_callback(callback) -> None:
-    """«Сохранить описание <база>» under a knowledge watch message."""
+    """«Сохранить описание <база>» under a knowledge watch message: writes to knowledge, admins only."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer()
+        return
     snapshot_id = (callback.data or "").removeprefix("schema:save:")
     result = await backend_client.interact("schema_describe", payload={"snapshot_id": snapshot_id})
     messages = result.get("messages", [])

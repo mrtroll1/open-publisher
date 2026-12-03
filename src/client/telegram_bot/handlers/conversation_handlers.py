@@ -115,7 +115,7 @@ async def _send_nl_reply(
         await message.answer("Не удалось ответить.")
 
 
-@Command("nl", ADMIN, "Запрос ассистенту обычным текстом (то же, что сообщение без команды)",
+@Command("nl", ADMIN, "Запрос ассистенту обычным текстом (то же, что сообщение без команды или голосовое в личке)",
          returns="ответ ассистента", usage="<текст>", example="/nl сколько статей вышло в ноябре?")
 async def cmd_nl(message: types.Message, _state: FSMContext) -> None:
     args = message.text.split(maxsplit=1)

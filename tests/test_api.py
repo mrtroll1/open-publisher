@@ -467,3 +467,15 @@ def test_validation_error_returns_422(client):
     r = client.post("/brain/process", json={})
 
     assert r.status_code == 422
+
+# ── Voice ───────────────────────────────────────────────────────────
+
+
+def test_transcribe_decodes_audio_and_returns_text(client):
+    with patch("backend.api.TranscriptionGateway") as gateway:
+        gateway.return_value.transcribe.return_value = "привет"
+
+        r = client.post("/transcribe", json={"audio_b64": "b2dn", "mime_type": "audio/ogg"})
+
+    assert r.json()["result"] == "привет"
+    gateway.return_value.transcribe.assert_called_once_with(b"ogg", "audio/ogg")

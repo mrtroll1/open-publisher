@@ -138,8 +138,10 @@ async def handle_menu(message: types.Message, state: FSMContext) -> None:
     caps = await backend_client.capabilities(str(message.chat.id), str(message.from_user.id))
     parts = [commands.menu(is_admin=admin, in_group=in_group)]
     if caps["tools"] and (in_group or caps["role"] in _BRAIN_ROLES):
-        how = f"упомяните @{BOT_USERNAME} или ответьте на моё сообщение" if in_group else "просто напишите"
-        parts.append(f"Ассистент — {how} обычным текстом:\n" + "\n".join(t["line"] for t in caps["tools"]))
+        how = (f"упомяните @{BOT_USERNAME} или ответьте на моё сообщение обычным текстом" if in_group
+               else "просто напишите обычным текстом или пришлите голосовое" if admin
+               else "просто напишите обычным текстом")
+        parts.append(f"Ассистент — {how}:\n" + "\n".join(t["line"] for t in caps["tools"]))
     if caps["scenarios"] and not admin and not in_group:
         parts.append("Без команд:\n" + "\n".join(caps["scenarios"]))
     parts.append("Подробности: /help <команда>")

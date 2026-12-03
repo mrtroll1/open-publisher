@@ -20,7 +20,7 @@ _REQUIRED = {
 for k, v in _REQUIRED.items():
     os.environ.setdefault(k, v)
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -300,6 +300,13 @@ def _clean_tool_registry():
     yield
     TOOLS.clear()
     TOOLS.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def registration_db():
+    """Contractor handlers log registration steps to Postgres — never the real one in tests."""
+    with patch("backend.interact.contractor.DbGateway") as db_cls:
+        yield db_cls.return_value
 
 
 @pytest.fixture

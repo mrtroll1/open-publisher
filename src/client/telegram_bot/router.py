@@ -29,12 +29,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeChat
 
-from telegram_bot import backend_client, voice
+from telegram_bot import backend_client, replies, voice
 from telegram_bot.bot_helpers import get_admin_ids, is_admin
 from telegram_bot.commands import ADMIN, COMMANDS, available, menu
 from telegram_bot.config import BOT_USERNAME
 from telegram_bot.handler_utils import ThinkingMessage, _save_turn, _send_html, resolve_environment_record
-from telegram_bot.handlers.admin_handlers import handle_admin_reply
+from telegram_bot.handlers.admin_handlers import awaits_exact_reply, handle_admin_reply
 from telegram_bot.handlers.contractor_handlers import (
     handle_amount_input,
     handle_ask_admin_callback,
@@ -322,13 +322,17 @@ async def _route_voice(message: types.Message, state: FSMContext) -> None:
     """Admin's voice message outside a flow goes to Brain as the text that was said.
 
     A reply to the bot keeps its conversation context. Voice never reaches the deterministic reply flows
-    (answer to a contractor, Legium link, knowledge edit): a misheard word must not be sent or saved as is.
+    (answer to a contractor, Legium link, support draft, knowledge edit): a misheard word must not be sent
+    or saved as is — the admin sees what was heard and is asked to send it as text.
     """
     if not is_admin(message.from_user.id) or await state.get_state() is not None:
         await handle_non_document(message, state)
         return
     text = await voice.to_text(message)
     if text is None:
+        return
+    if message.reply_to_message and awaits_exact_reply(message):
+        await message.reply(replies.admin.voice_needs_text)
         return
     object.__setattr__(message, "text", text)
     if _is_group_reply_to_bot(message):

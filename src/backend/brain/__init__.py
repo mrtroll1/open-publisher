@@ -13,6 +13,12 @@ _OLD_LINK_RE = re.compile(
     r"(?<![\w.@/-])(?P<scheme>https?://)?(?P<www>www\.)?republic\.ru(?![\w-]|\.\w)(?P<path>/)?",
     re.IGNORECASE,
 )
+# Подпись ссылки, которая после замены ведёт на republicmag.io, а называется по-старому.
+_OLD_LABEL_RES = (
+    re.compile(r"(?<=\[)(?:www\.)?republic\.ru(?=\]\((?:https?://)?republicmag\.io[/)])", re.IGNORECASE),
+    re.compile(r"(?<=>)(?:www\.)?republic\.ru(?=</a>)", re.IGNORECASE),
+)
+_NEW_HREF_RE = re.compile(r"<a\s[^>]*href=[\"'](?:https?://)?republicmag\.io[/\"'][^>]*>$", re.IGNORECASE)
 
 
 def _fix_old_link(match: re.Match) -> str:
@@ -24,7 +30,10 @@ def _fix_old_link(match: re.Match) -> str:
 def current_links(result: Any) -> Any:
     """Ответ Brain со ссылками на republicmag.io вместо republic.ru."""
     if isinstance(result, str):
-        return _OLD_LINK_RE.sub(_fix_old_link, result)
+        text = _OLD_LINK_RE.sub(_fix_old_link, result)
+        text = _OLD_LABEL_RES[0].sub("republicmag.io", text)
+        return _OLD_LABEL_RES[1].sub(
+            lambda m: "republicmag.io" if _NEW_HREF_RE.search(text[:m.start()]) else m[0], text)
     if isinstance(result, dict):
         return {k: current_links(v) if k in ("reply", "text") and isinstance(v, str) else v
                 for k, v in result.items()}
@@ -58,4 +67,4 @@ class Brain:
     def process_command(self, command: str, args: str, environment_id: str, user_id: str) -> Any:
         auth = self.authorizer.authorize(environment_id, user_id)
         tool = TOOLS[command]
-        return tool.execute({tool.nl_param: args}, auth.ctx)
+        return current_links(tool.execute({tool.nl_param: args}, auth.ctx))

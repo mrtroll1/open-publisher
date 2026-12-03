@@ -105,6 +105,10 @@ def test_process_command_passes_args_as_input():
     ("republic.ru/posts/1", "republicmag.io/posts/1"),
     ("[Статья](https://republic.ru/posts/109789)", "[Статья](https://republicmag.io/posts/109789)"),
     ("Читайте на https://Republic.ru.", "Читайте на https://republicmag.io."),
+    ("[republic.ru](https://republic.ru/posts/1)", "[republicmag.io](https://republicmag.io/posts/1)"),
+    ("[www.republic.ru](https://www.republic.ru)", "[republicmag.io](https://republicmag.io)"),
+    ('<a href="https://republic.ru/posts/1">republic.ru</a>', '<a href="https://republicmag.io/posts/1">republicmag.io</a>'),
+    ('<a href="https://www.republic.ru">www.republic.ru</a>', '<a href="https://republicmag.io">republicmag.io</a>'),
     ("1. https://republic.ru/posts/1\n2. https://republic.ru/posts/2",
      "1. https://republicmag.io/posts/1\n2. https://republicmag.io/posts/2"),
 ])
@@ -122,6 +126,9 @@ def test_old_domain_links_point_to_the_current_site(said, sent):
     "https://notrepublic.ru/posts/1",
     "https://republic.run/x",
     "https://example.com/republic.ru/x",
+    "[republic.ru](https://ru.wikipedia.org/wiki/Republic)",
+    '<a href="https://example.com/history">republic.ru</a>',
+    "раньше сайт назывался [republic.ru], теперь нет",
 ])
 def test_other_addresses_and_plain_mentions_stay(text):
     assert current_links(text) == text
@@ -140,3 +147,11 @@ def test_tool_reply_gets_current_links_only_in_its_text():
     result = brain.process("топ", "env1", "user1")
 
     assert result == {"text": "https://republicmag.io/posts/1", "url": "https://republic.ru/x"}
+
+
+def test_slash_command_reply_gets_current_links():
+    tool = make_tool("top_cmd", fn=lambda args, ctx: {"text": "https://republic.ru/posts/1"})
+    register_tool(tool)
+    brain = _make_brain(_make_auth(tools=[tool]))
+
+    assert brain.process_command("top_cmd", "", "env1", "user1") == {"text": "https://republicmag.io/posts/1"}

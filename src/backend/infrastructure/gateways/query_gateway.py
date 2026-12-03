@@ -15,8 +15,15 @@ _WRITE_RE = re.compile(r"^\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 
 
 def check_select(sql: str) -> None:
+    """A read is exactly one SELECT/WITH statement.
+
+    Any ';' but a trailing one is refused, also inside a string literal: a second statement
+    would run with the first, and wrapped in a subquery it could close the bracket and escape.
+    """
     if not _SELECT_RE.match(sql):
         raise ValueError("Only SELECT queries are allowed")
+    if ";" in sql.rstrip().rstrip(";"):
+        raise ValueError("Only one statement is allowed: no ';' inside the query, not even in a string (use chr(59))")
 
 
 def select_limited(gateway, sql: str, max_rows: int) -> tuple[list[dict], bool]:
@@ -26,7 +33,7 @@ def select_limited(gateway, sql: str, max_rows: int) -> tuple[list[dict], bool]:
     while the database never sends more than max_rows + 1 rows.
     """
     check_select(sql)
-    inner = sql.strip().rstrip(";")
+    inner = sql.strip().rstrip(";").rstrip()
     rows = gateway.execute(f"SELECT * FROM (\n{inner}\n) AS limited LIMIT {max_rows + 1}")
     return rows[:max_rows], len(rows) > max_rows
 

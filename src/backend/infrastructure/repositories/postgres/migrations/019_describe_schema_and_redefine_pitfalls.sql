@@ -26,7 +26,7 @@ INSERT INTO units_of_knowledge (id, tier, domain, title, content, source) VALUES
     'seed'
 ) ON CONFLICT (id) DO NOTHING;
 
--- Addressed by id: a no-op on a fresh database.
+-- The schema entry of 017, addressed by id; the LIKE keeps a reworded entry as it is.
 UPDATE units_of_knowledge
 SET content = replace(content, 'initiated_by (varchar, who', 'initiated_by (uuid, FK to "user", who'),
     embedding = NULL,

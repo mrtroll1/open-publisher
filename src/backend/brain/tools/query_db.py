@@ -22,7 +22,8 @@ _HOW_TO = (
     "агрегируй в самом запросе или сузь условие. "
     f"cells_truncated = true — длинные значения обрезаны (до {MAX_CELL} символов, если строк несколько) и помечены "
     "полной длиной: целый текст бери запросом одной строки и одной колонки, продолжение — substring(колонка from N). "
-    "Ответ {error} — текст ошибки Postgres: исправь запрос и вызови ещё раз."
+    "Ответ {error} — текст ошибки Postgres: исправь запрос и вызови ещё раз. "
+    "Точка с запятой внутри запроса запрещена, даже в строке."
 )
 
 _DB_DESCRIPTIONS = {
@@ -53,10 +54,13 @@ _DB_EXAMPLES = {
 
 
 def _run_sql(gateway, args: dict) -> dict:
+    sql = args.get("sql")
+    if not sql:
+        return {"error": "Нужен параметр sql: запрос SELECT или WITH"}
     try:
-        rows, truncated = select_limited(gateway, args["sql"], MAX_ROWS)
+        rows, truncated = select_limited(gateway, sql, MAX_ROWS)
     except Exception as e:
-        logger.warning("Query failed: %s | SQL: %s", e, args["sql"])
+        logger.warning("Query failed: %s | SQL: %s", e, sql)
         return {"error": str(e)}
     # Dates, decimals and uuids become strings here, the same for the model and for run_logs.
     rows, cells_truncated, dropped = _fit(json.loads(json.dumps(rows, ensure_ascii=False, default=str)))
@@ -76,7 +80,7 @@ def _fit(rows: list[dict]) -> tuple[list[dict], bool, bool]:
     """Rows that fit the answer: (rows, some value was cut, rows were dropped from the end)."""
     if not rows:
         return [], False, False
-    limit = MAX_CELL if len(rows) > 1 else max(MAX_CELL, MAX_CHARS // len(rows[0]))
+    limit = MAX_CELL if len(rows) > 1 else max(MAX_CELL, MAX_CHARS // max(1, len(rows[0])))
     fitted, cells_truncated, size = [], False, 0
     for row in rows:
         clipped = {column: _clip(value, limit) for column, value in row.items()}

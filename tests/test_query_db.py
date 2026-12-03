@@ -177,13 +177,61 @@ def test_only_select_reaches_the_database(fake_db, sql):
     assert gateway.calls == []
 
 
-@pytest.mark.parametrize("gateway", [
-    LocalQueryGateway("postgresql://unused"),
-    QueryGateway("host", "user", "key", db_host="h", db_port=5432, db_name="d", db_user="u", db_pass="p"),
-], ids=["local", "ssh"])
+SECOND_STATEMENTS = [
+    "SELECT 1) x; UPDATE users SET role = 'admin'; SELECT * FROM (SELECT 1",  # closes the subquery bracket
+    "SELECT 1; DELETE FROM posts",
+    "SELECT 1; DELETE FROM posts;",
+    "WITH t AS (SELECT 1) SELECT * FROM t; DROP TABLE posts",
+    "SELECT 1 ;\n;  SELECT pg_terminate_backend(1)",
+    "SELECT ';'",  # a literal is refused too: the check does not parse SQL
+]
+
+
+@pytest.mark.parametrize("sql", SECOND_STATEMENTS)
+def test_second_statement_never_reaches_the_database(fake_db, sql):
+    gateway = FakeGateway()
+    tools, _ = _tools(fake_db, {"agent_db": gateway})
+
+    result = _sql(tools["agent_db"], sql)
+
+    assert "Only one statement" in result["error"]
+    assert gateway.calls == []
+
+
+def _real_gateways():
+    return [
+        LocalQueryGateway("postgresql://unused"),
+        QueryGateway("host", "user", "key", db_host="h", db_port=5432, db_name="d", db_user="u", db_pass="p"),
+    ]
+
+
+@pytest.mark.parametrize("gateway", _real_gateways(), ids=["local", "ssh"])
+@pytest.mark.parametrize("sql", SECOND_STATEMENTS)
+def test_gateways_refuse_a_second_statement_before_connecting(gateway, sql):
+    with pytest.raises(ValueError, match="Only one statement"):
+        gateway.execute(sql)  # would fail on connect otherwise: there is no such database
+
+
+@pytest.mark.parametrize("gateway", _real_gateways(), ids=["local", "ssh"])
 def test_gateways_still_refuse_anything_but_select(gateway):
     with pytest.raises(ValueError, match="Only SELECT"):
         gateway.execute("DELETE FROM posts")
+
+
+@pytest.mark.parametrize("sql", ["select 1;", "select 1 ;\n", "select 1;;"])
+def test_trailing_semicolon_is_fine(sql):
+    gateway = FakeGateway()
+
+    select_limited(gateway, sql, 5)
+
+    assert gateway.calls[0][0] == "SELECT * FROM (\nselect 1\n) AS limited LIMIT 6"
+
+
+def test_row_without_columns_and_missing_sql_do_not_crash(fake_db):
+    tools, _ = _tools(fake_db, {"republic_db": FakeGateway([{}])})
+
+    assert _sql(tools["republic_db"], "select from posts limit 1")["rows"] == [{}]
+    assert "sql" in tools["republic_db"].execute({"purpose": "тест"}, ADMIN)["error"]
 
 
 def test_model_sees_the_error_and_retries_with_a_fixed_query(fake_db, fake_llm):

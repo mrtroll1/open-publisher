@@ -10,6 +10,7 @@ from typing import ClassVar
 from backend.commands.budget.redirect import redirect_in_budget, unredirect_in_budget
 from backend.commands.contractor.create import ContractorFactory
 from backend.commands.contractor.registration import RegistrationParser
+from backend.commands.contractor.validate import SWIFT_NEEDED, needs_swift
 from backend.commands.contractor.validate import soft_warnings as soft_contractor_warnings
 from backend.commands.contractor.validate import validate_fields as validate_contractor_fields
 from backend.commands.invoice.generate import GenerateInvoice
@@ -18,6 +19,7 @@ from backend.commands.invoice.service import DeliveryAction, InvoiceService
 from backend.config import ADMIN_TELEGRAM_TAG, PRODUCT_NAME
 from backend.infrastructure.gateways.drive_gateway import DriveGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
+from backend.infrastructure.repositories.postgres import DbGateway
 from backend.infrastructure.repositories.sheets.contractor_repo import (
     bind_telegram_id,
     change_contractor_type,
@@ -68,6 +70,7 @@ logger = logging.getLogger(__name__)
 _CONFIRM_WORDS = {"ок", "ok", "да", "верно", "всё верно", "все верно", "подтверждаю"}
 _AMOUNT_RE = re.compile(r"(\d[\d\s]*)([.,]\d{1,2})?\s*(€|eur|евро|₽|руб\.?|рублей|р\.?)?", re.IGNORECASE)
 _QUESTION_RE = re.compile(r"Вопрос от .+ \(id (\d+)\):")
+_WARNING_VALUE_RE = re.compile(r"\s*\(сейчас: .*\)$", re.DOTALL)  # the value a validation warning quotes
 _ASK_ADMIN_ROW = [{"text": f"Передать вопрос {ADMIN_TELEGRAM_TAG}", "data": "ask:admin"}]
 _UPDATE_PROMPT = ("Пришлите сами новые реквизиты в свободной форме — например, "
                   "«IBAN DE00…, BIC XXXXXXXX» или «счёт 4081…, БИК 0445…».\n\n"
@@ -136,7 +139,8 @@ class ContractorHandlers:
         ContractorType.GLOBAL: (
             "Отправьте ваши данные в свободной форме или по пунктам:\n\n"
             "- Полное имя (латиницей)\n- Адрес\n- Email\n"
-            "- Название банка, IBAN или номер счёта, BIC/SWIFT (если есть)\n\n"
+            "- Название банка, IBAN или номер счёта\n"
+            "- BIC/SWIFT — нужен, только если счёт не в формате IBAN\n\n"
             "Можно одним сообщением — я разберусь."
         ),
     }
@@ -157,6 +161,7 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if contractor:
             return self._menu_response(contractor)
+        self._track(ctx, "name_asked")
         return self._greeting()
 
     def menu(self, _payload: Payload, ctx: InteractContext) -> dict:
@@ -172,7 +177,9 @@ class ContractorHandlers:
         query = payload.get("text", "").strip()
         matches = fuzzy_find(query, contractors, threshold=0.6)
         if matches:
+            self._track(ctx, "duplicates_shown")
             return self._suggest_duplicates(matches, query)
+        self._track(ctx, "type_asked")
         return self._start_registration(query)
 
     def dm_text(self, payload: Payload, ctx: InteractContext) -> dict:
@@ -226,6 +233,7 @@ class ContractorHandlers:
             fsm_data["claiming_stub_id"] = prev_fsm["claiming_stub_id"]
         if prev_fsm.get("changing_type_id"):
             fsm_data["changing_type_id"] = prev_fsm["changing_type_id"]
+        self._track(ctx, "data_asked", contractor_type=ctype.value)
         return respond(
             [msg(self._DATA_PROMPTS[ctype])], fsm_state="waiting_data",
             fsm_data=fsm_data,
@@ -314,12 +322,13 @@ class ContractorHandlers:
     def dup_callback(self, payload: Payload, ctx: InteractContext) -> dict:
         callback_data = payload.get("callback_data", "")
         if callback_data == "dup:new":
+            self._track(ctx, "type_asked")
             return respond([self._type_selection_prompt()], fsm_state="waiting_type")
         contractor_id = callback_data.removeprefix("dup:")
         contractor = find_contractor_by_id(contractor_id, load_all_contractors())
         if not contractor:
             return respond([msg("Контрагент не найден.")])
-        return self._verify_or_reject(contractor, ctx["user_id"])
+        return self._verify_or_reject(contractor, ctx)
 
     def esrc_callback(self, payload: Payload, ctx: InteractContext) -> dict:  # noqa: PLR0911
         data = payload.get("callback_data", "").removeprefix("esrc:")
@@ -369,6 +378,7 @@ class ContractorHandlers:
             return respond([msg("Контрагент не найден.")], fsm_state=None)
         if contractor.is_stub:
             return respond([msg("Заглушка не имеет типа.")], fsm_state=None)
+        self._track(ctx, "type_asked", flow="change_type", contractor_id=contractor.id)
         return respond(
             [msg(f"Текущий тип: {contractor.type.value}. Выберите новый тип:"),
              self._type_selection_prompt()],
@@ -432,6 +442,27 @@ class ContractorHandlers:
         return respond([])
 
     # ── Private helpers ──
+
+    def _track(self, ctx, step, *, flow=None, **fields):
+        """Registration funnel: which step this person reached (table registration_steps)."""
+        fsm_data = ctx.get("fsm_data", {})
+        flow = flow or ("claim_stub" if fsm_data.get("claiming_stub_id")
+                        else "change_type" if fsm_data.get("changing_type_id") else "registration")
+        fields.setdefault("contractor_id", fsm_data.get("claiming_stub_id") or fsm_data.get("changing_type_id"))
+        try:  # metrics never fail a registration: the contractor may already be saved
+            DbGateway().log_registration_step(ctx["user_id"], flow, step, **fields)
+        except Exception:
+            logger.exception("Registration step %s not logged", step)
+
+    def _mark_final_parse(self, validation_id):
+        """The parse a contractor was created from: is_final in its log row."""
+        try:
+            DbGateway().update_metadata(validation_id, {"is_final": True})
+        except Exception:
+            logger.exception("Parse %s not marked final", validation_id)
+
+    def _binding_flow(self, contractor):
+        return "claim_stub" if contractor.is_stub else "link"
 
     def _get_contractor(self, user_id):
         contractors = load_all_contractors()
@@ -596,8 +627,17 @@ class ContractorHandlers:
             fsm_data = {**fsm_data, "shown_warnings": [*shown, *soft]}
             progress = self._registration_progress(cls, collected, missing, [*blocking, *soft.values()], fsm_data)
             progress["messages"][0]["data"]["can_confirm"] = not missing and not blocking
+            self._track(ctx, "data_incomplete", contractor_type=ctype.value,
+                        details=self._incomplete_details(missing, blocking, soft))
             return progress
         return self._complete_registration(collected, ctype, cls, raw_text, ctx)
+
+    def _incomplete_details(self, missing, blocking, soft):
+        """What stopped the registration — field names and warning kinds only, never the contractor's values."""
+        return {"missing": list(missing),
+                "blocking": [_WARNING_VALUE_RE.sub("", w) for w in blocking],
+                "soft": [_WARNING_VALUE_RE.sub("", w) for key, w in soft.items() if key != "llm_comment"],
+                "llm_comment": "llm_comment" in soft}
 
     def _unseen_soft_warnings(self, collected, ctype, llm_comment, shown):
         """Soft warnings (heuristics, LLM comment) are shown once: the contractor may know better."""
@@ -643,6 +683,9 @@ class ContractorHandlers:
             secret_code = contractor.secret_code
         else:
             contractor, secret_code = ContractorFactory().create(collected, ctype, telegram_id, contractors)
+        self._track(ctx, "completed", contractor_type=ctype.value, contractor_id=contractor.id, completed=True)
+        if collected.get("_validation_id"):
+            self._mark_final_parse(collected["_validation_id"])
         sides = self._admin_registration_notify(collected, ctype, raw_text, ctx.get("admin_ids", []))
         messages = [self._registration_complete_msg(cls, collected, secret_code)]
         return self._try_invoice_after_registration(contractor, messages, sides)
@@ -705,6 +748,8 @@ class ContractorHandlers:
         sides = [side_msg(admin_id,
                           text=f"Контрагент {contractor.display_name} привязался к Telegram.")
                  for admin_id in ctx.get("admin_ids", [])]
+        self._track(ctx, "type_asked" if contractor.is_stub else "linked", flow=self._binding_flow(contractor),
+                    contractor_id=contractor.id, completed=not contractor.is_stub)
         if contractor.is_stub:
             return respond([
                 msg(f"Отлично! Вы привязаны как {contractor.display_name}."),
@@ -784,6 +829,8 @@ class ContractorHandlers:
         if not updates:
             return respond([msg("Не нашёл в сообщении новых реквизитов. " + _UPDATE_PROMPT)])
         warnings = validate_contractor_fields(updates, contractor.type)
+        if isinstance(contractor, GlobalContractor) and not needs_swift({"swift": contractor.swift, **updates}):
+            warnings = [w for w in warnings if w != SWIFT_NEEDED]  # the SWIFT on file covers the new account
         if warnings:
             return respond([msg("Ничего не изменил — проверьте данные и пришлите ещё раз:\n"
                                 + "\n".join(f"  ⚠ {w}" for w in warnings))])
@@ -869,11 +916,12 @@ class ContractorHandlers:
         if set(draft.article_ids) <= of_month:
             delete_invoice(contractor.id, month)
 
-    def _verify_or_reject(self, contractor, user_id):
-        if contractor.telegram and contractor.telegram != str(user_id):
+    def _verify_or_reject(self, contractor, ctx):
+        if contractor.telegram and contractor.telegram != str(ctx["user_id"]):
             return respond([msg(
                 f"{contractor.display_name} уже привязан к другому аккаунту Telegram. "
                 f"Обратитесь к {ADMIN_TELEGRAM_TAG}, если это ошибка.")])
+        self._track(ctx, "code_asked", flow=self._binding_flow(contractor), contractor_id=contractor.id)
         return respond(
             [msg(f"✓ {contractor.display_name}"),
              msg(f"Введите секретный код для {contractor.display_name}. "

@@ -138,7 +138,7 @@ class GlobalContractor(Contractor):
         "email": FieldMeta("email"),
         "bank_name": FieldMeta("название банка", required=True),
         "bank_account": FieldMeta("IBAN / номер счёта", required=True),
-        "swift": FieldMeta("BIC/SWIFT", required=True),
+        "swift": FieldMeta("BIC/SWIFT"),  # needed only without an IBAN — see validate.needs_swift
     }
 
     @property

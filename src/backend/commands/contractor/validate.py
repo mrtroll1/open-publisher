@@ -91,16 +91,30 @@ def _validate_ip_fields(collected: dict, warnings: list[str]) -> None:
         warnings.append(f"ОГРНИП должен содержать 15 цифр (сейчас: {len(_digits_only(ogrnip))})")
 
 
+SWIFT_NEEDED = "Для счёта не в формате IBAN нужен BIC/SWIFT банка"
+
+
+def _looks_like_iban(account: str) -> bool:
+    return bool(re.match(r"^[A-Za-z]{2}", account.strip()))
+
+
+def needs_swift(collected: dict) -> bool:
+    """A transfer by IBAN finds the bank itself; any other account number needs the bank's BIC/SWIFT."""
+    account = collected.get("bank_account", "")
+    return bool(account.strip()) and not _looks_like_iban(account) and not collected.get("swift", "").strip()
+
+
 def _validate_global_fields(collected: dict, warnings: list[str]) -> None:
     swift = collected.get("swift", "")
     account = collected.get("bank_account", "")
 
     if swift and not re.match(r"^[A-Z0-9]{8}([A-Z0-9]{3})?$", swift.strip().upper()):
         warnings.append(f"SWIFT/BIC должен содержать 8 или 11 буквенно-цифровых символов (сейчас: {swift})")
+    if needs_swift(collected):
+        warnings.append(SWIFT_NEEDED)
 
-    # IBAN validation only if it looks like IBAN (starts with 2 letters)
     upper_account = account.strip().upper() if account else ""
-    if upper_account and re.match(r"^[A-Z]{2}", upper_account) and not re.match(r"^[A-Z]{2}\d{2}[A-Z0-9]{4,30}$", upper_account.replace(" ", "")):
+    if _looks_like_iban(upper_account) and not re.match(r"^[A-Z]{2}\d{2}[A-Z0-9]{4,30}$", upper_account.replace(" ", "")):
         warnings.append(f"Формат IBAN выглядит некорректно (сейчас: {account})")
 
     _check_email(collected.get("email", ""), warnings)

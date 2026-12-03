@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from backend.brain import current_links
 from backend.brain.authorizer import AuthContext
 from backend.brain.tool import TOOLS, ToolContext
 
@@ -25,7 +26,7 @@ class AgentTaskExecutor:
         auth = self._build_auth()
         try:
             result = self._conversation_fn(input_text, auth)
-            reply = result.get("reply", "")
+            reply = current_links(result.get("reply", ""))
             return {"result": reply, "completed": True}
         except Exception as e:
             logger.exception("AgentTaskExecutor failed for task %s", task.get("id"))

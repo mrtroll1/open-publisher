@@ -18,6 +18,7 @@ from telegram_bot.config import TELEGRAM_API_ID, TELEGRAM_SESSION
 from telegram_bot.handler_utils import (
     ThinkingMessage,
     _admin_reply_map,
+    _kedit_pending,
     _support_draft_map,
     parse_month_arg,
     resolve_environment_record,
@@ -31,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "_handle_draft_reply",
+    "awaits_exact_reply",
     "cmd_articles",
     "cmd_budget",
     "cmd_chatid",
@@ -358,6 +360,15 @@ async def _try_legium_reply(message, state, key) -> bool:
     except Exception as e:
         await message.answer(replies.invoice.legium_send_error.format(error=e))
     return True
+
+
+def awaits_exact_reply(message: types.Message) -> bool:
+    """The replied-to message starts a deterministic flow: the reply is sent or saved word for word."""
+    reply = message.reply_to_message
+    text = reply.text or reply.caption or ""
+    key = (message.chat.id, reply.message_id)
+    return (text.startswith(_QUESTION_MARKER) or _LEGIUM_PROMPT_MARKER in text
+            or key in _admin_reply_map or key in _support_draft_map or key in _kedit_pending)
 
 
 async def handle_admin_reply(message: types.Message, state: FSMContext) -> None:

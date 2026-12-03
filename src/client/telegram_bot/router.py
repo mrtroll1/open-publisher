@@ -12,6 +12,7 @@ Text message routing (priority order inside _route_text):
 Other message types (registered explicitly in register_all):
   - Callback queries: 7 handlers (incl. start:contractor)
   - Documents: handle_document()
+  - Voice in DM: _route_voice() — admin's voice goes to Brain as text; anyone else's → handle_non_document()
   - Media (photo/sticker/etc): handle_non_document()
 """
 
@@ -28,12 +29,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeChat
 
-from telegram_bot import backend_client
+from telegram_bot import backend_client, replies, voice
 from telegram_bot.bot_helpers import get_admin_ids, is_admin
 from telegram_bot.commands import ADMIN, COMMANDS, available, menu
 from telegram_bot.config import BOT_USERNAME
 from telegram_bot.handler_utils import ThinkingMessage, _save_turn, _send_html, resolve_environment_record
-from telegram_bot.handlers.admin_handlers import handle_admin_reply
+from telegram_bot.handlers.admin_handlers import awaits_exact_reply, handle_admin_reply
 from telegram_bot.handlers.contractor_handlers import (
     handle_amount_input,
     handle_ask_admin_callback,
@@ -55,7 +56,7 @@ from telegram_bot.handlers.contractor_handlers import (
     handle_update_data,
     handle_verification_code,
 )
-from telegram_bot.handlers.conversation_handlers import dispatch_nl_result, stream_with_thinking
+from telegram_bot.handlers.conversation_handlers import _handle_nl_reply, dispatch_nl_result, stream_with_thinking
 from telegram_bot.handlers.support_handlers import (
     handle_code_rate_callback,
     handle_editorial_callback,
@@ -315,6 +316,31 @@ async def _route_dm_nl(message: types.Message, text: str) -> None:
         await message.answer("Не удалось обработать.")
 
 
+# ── Admin Voice ───────────────────────────────────────────────────────
+
+async def _route_voice(message: types.Message, state: FSMContext) -> None:
+    """Admin's voice message outside a flow goes to Brain as the text that was said.
+
+    A reply to the bot keeps its conversation context. Voice never reaches the deterministic reply flows
+    (answer to a contractor, Legium link, support draft, knowledge edit): a misheard word must not be sent
+    or saved as is — the admin sees what was heard and is asked to send it as text.
+    """
+    if not is_admin(message.from_user.id) or await state.get_state() is not None:
+        await handle_non_document(message, state)
+        return
+    text = await voice.to_text(message)
+    if text is None:
+        return
+    if message.reply_to_message and awaits_exact_reply(message):
+        await message.reply(replies.admin.voice_needs_text)
+        return
+    object.__setattr__(message, "text", text)
+    if _is_group_reply_to_bot(message):
+        await _handle_nl_reply(message, state)
+        return
+    await _route_dm_nl(message, text)
+
+
 # ── Admin Documents ───────────────────────────────────────────────────
 
 async def _route_admin_document(message: types.Message, state: FSMContext) -> None:
@@ -375,6 +401,9 @@ def register_all(dp: Dispatcher) -> None:
 
     # Photos in DMs — potential receipt from samozanyaty
     dp.message.register(handle_receipt_photo, F.photo, F.chat.type == "private")
+
+    # Voice in DMs — admin's is transcribed and handled as text
+    dp.message.register(_route_voice, F.voice, F.chat.type == "private")
 
     # Other media (stickers, video, etc. + group photos)
     dp.message.register(

@@ -1,10 +1,43 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from backend.brain.authorizer import Authorizer
 from backend.brain.router import Router
 from backend.brain.tool import TOOLS
+
+# republic.ru как ссылка (со схемой, www или путём) — старый домен, он не открывается.
+# Простое упоминание «republic.ru» остаётся: это может быть рассказ о старом адресе.
+_OLD_LINK_RE = re.compile(
+    r"(?<![\w.@/-])(?P<scheme>https?://)?(?P<www>www\.)?republic\.ru(?![\w-]|\.\w)(?P<path>/)?",
+    re.IGNORECASE,
+)
+# Подпись ссылки, которая после замены ведёт на republicmag.io, а называется по-старому.
+_OLD_LABEL_RES = (
+    re.compile(r"(?<=\[)(?:www\.)?republic\.ru(?=\]\((?:https?://)?republicmag\.io[/)])", re.IGNORECASE),
+    re.compile(r"(?<=>)(?:www\.)?republic\.ru(?=</a>)", re.IGNORECASE),
+)
+_NEW_HREF_RE = re.compile(r"<a\s[^>]*href=[\"'](?:https?://)?republicmag\.io[/\"'][^>]*>$", re.IGNORECASE)
+
+
+def _fix_old_link(match: re.Match) -> str:
+    if not (match["scheme"] or match["www"] or match["path"]):
+        return match[0]
+    return f"{match['scheme'] or ''}republicmag.io{match['path'] or ''}"
+
+
+def current_links(result: Any) -> Any:
+    """Ответ Brain со ссылками на republicmag.io вместо republic.ru."""
+    if isinstance(result, str):
+        text = _OLD_LINK_RE.sub(_fix_old_link, result)
+        text = _OLD_LABEL_RES[0].sub("republicmag.io", text)
+        return _OLD_LABEL_RES[1].sub(
+            lambda m: "republicmag.io" if _NEW_HREF_RE.search(text[:m.start()]) else m[0], text)
+    if isinstance(result, dict):
+        return {k: current_links(v) if k in ("reply", "text") and isinstance(v, str) else v
+                for k, v in result.items()}
+    return result
 
 
 class Brain:
@@ -25,16 +58,16 @@ class Brain:
         route = self.router.route(input, auth.tools, reply_context=reply_context)
         if route is None:
             # Conversation mode — ReAct loop with conversational tools
-            return self._conversation_fn(input, auth, **kwargs)
+            return current_links(self._conversation_fn(input, auth, **kwargs))
         if progress:
             progress.emit("tool", f"Вызываю {route.tool.name}")
             auth.ctx.progress = progress
         result = route.tool.execute(route.args, auth.ctx)
         if route.tool.nl_format:
-            return {"text": route.tool.nl_format(result)}
-        return result
+            return current_links({"text": route.tool.nl_format(result)})
+        return current_links(result)
 
     def process_command(self, command: str, args: str, environment_id: str, user_id: str) -> Any:
         auth = self.authorizer.authorize(environment_id, user_id)
         tool = TOOLS[command]
-        return tool.execute({tool.nl_param: args}, auth.ctx)
+        return current_links(tool.execute({tool.nl_param: args}, auth.ctx))

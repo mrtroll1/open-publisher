@@ -65,10 +65,15 @@ def _message(row: dict, text: str) -> dict:
 
 
 def _marker(row: dict) -> str:
-    """When the user wrote it and which run answered — the run is what agent_db looks up in run_logs."""
-    stamp = (row["created_at"] + _CET).strftime("%Y-%m-%d %H:%M")
-    run_id = _metadata(row).get("run_id")
-    return f"[{stamp}, run_id={run_id}]" if run_id else f"[{stamp}]"
+    """When the user wrote it, who (in a group) and which run answered — agent_db finds the run in run_logs."""
+    meta = _metadata(row)
+    author = meta.get("author") if meta.get("channel") == "group" else None  # rows before REP-122 have none
+    parts = [
+        (row["created_at"] + _CET).strftime("%Y-%m-%d %H:%M"),
+        author and author["name"],
+        meta.get("run_id") and f"run_id={meta['run_id']}",
+    ]
+    return f"[{', '.join(p for p in parts if p)}]"
 
 
 def _metadata(row: dict) -> dict:

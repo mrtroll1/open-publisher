@@ -148,6 +148,26 @@ def test_user_turn_is_marked_with_time_and_run():
     assert messages[1]["content"] == "5000"
 
 
+def test_group_turn_names_its_author():
+    db = FakeDb()
+    _turn(db, "что по бюджету?", "Готов.", channel="group", author={"id": 7, "name": "Анна Иванова"}, run_id="r1")
+    _turn(db, "а по счетам?", "Отправлены.", channel="group")  # saved before authors were stored
+
+    messages, _ = load_history(db, CHAT)
+
+    assert messages[0]["content"] == "[2026-12-01 10:00, Анна Иванова, run_id=r1]\nчто по бюджету?"
+    assert messages[2]["content"] == "[2026-12-01 10:02]\nа по счетам?"
+
+
+def test_dm_turn_does_not_repeat_the_author():
+    db = FakeDb()
+    _turn(db, "что по бюджету?", "Готов.", channel="dm", author={"id": 7, "name": "Анна Иванова"})
+
+    messages, _ = load_history(db, CHAT)
+
+    assert messages[0]["content"] == "[2026-12-01 10:00]\nчто по бюджету?"
+
+
 def test_empty_messages_are_skipped():
     db = FakeDb()
     _turn(db, "вопрос", "  ")

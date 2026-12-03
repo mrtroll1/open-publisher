@@ -20,12 +20,11 @@ _REQUIRED = {
 for k, v in _REQUIRED.items():
     os.environ.setdefault(k, v)
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from backend.brain.tool import TOOLS, Tool
-from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 
 # ── Fake DB ──────────────────────────────────────────────────────────
 
@@ -240,7 +239,7 @@ class FakeLLM:
             return self._responses.pop(0)
         return {"reply": "default fake reply"}
 
-    def call_with_tools(self, system_prompt, messages, declarations, model=""):
+    def call_with_tools(self, system_prompt, messages, declarations, model="", *, context=""):
         self.sent_messages.append(messages)
         if self._tool_responses:
             text, tool_calls = self._tool_responses.pop(0)
@@ -248,15 +247,15 @@ class FakeLLM:
         return "default reply", None, None
 
     def continue_with_tool_results(self, history, results, declarations, model="", *,  # noqa: PLR0913
-                                   final=False, system_prompt=""):
+                                   final=False, system_prompt="", context=""):
         self.final_steps.append(final)
         if self._tool_responses:
             text, tool_calls = self._tool_responses.pop(0)
             return text, tool_calls, MagicMock() if tool_calls else None
         return "continued reply", None, None
 
-    def user_message(self, text, context=""):
-        return ClaudeGateway.user_message(text, context)
+    def user_message(self, text):
+        return {"role": "user", "content": text}
 
     def tool_results_message(self, assistant_message, results):
         return {"role": "user", "content": results}
@@ -312,6 +311,13 @@ def _clean_tool_registry():
     yield
     TOOLS.clear()
     TOOLS.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def registration_db():
+    """Contractor handlers log registration steps to Postgres — never the real one in tests."""
+    with patch("backend.interact.contractor.DbGateway") as db_cls:
+        yield db_cls.return_value
 
 
 @pytest.fixture

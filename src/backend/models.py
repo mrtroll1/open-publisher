@@ -138,7 +138,7 @@ class GlobalContractor(Contractor):
         "email": FieldMeta("email"),
         "bank_name": FieldMeta("название банка", required=True),
         "bank_account": FieldMeta("IBAN / номер счёта", required=True),
-        "swift": FieldMeta("BIC/SWIFT", required=True),
+        "swift": FieldMeta("BIC/SWIFT"),  # needed only without an IBAN — see validate.needs_swift
     }
 
     @property
@@ -395,6 +395,7 @@ class EditorialItem(BaseModel):
 class InboxCategory(StrEnum):
     TECH_SUPPORT = "tech_support"
     EDITORIAL = "editorial"
+    FAILED = "failed"  # a letter the bot keeps failing on: the admin is only told
 
 
 class ResponseDataType(StrEnum):
@@ -417,11 +418,12 @@ class SideMessageTrackType(StrEnum):
 
 
 class PendingItem(BaseModel):
-    """A classified inbox item pending approval."""
+    """An inbox item for the admin: a draft or a forward to approve, or a notice about a failed letter."""
     category: InboxCategory
     uid: str
     draft: SupportDraft | None = None
     editorial: EditorialItem | None = None
+    notice: str = ""
 
 
 class AirtableExpense(BaseModel):

@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import queue
@@ -14,6 +15,7 @@ from backend.brain import capabilities
 from backend.brain.tool import TOOLS, ToolContext
 from backend.commands.env_summarize import EnvSummarize
 from backend.commands.scrape_channels import ScrapeChannels
+from backend.infrastructure.gateways.transcription_gateway import TranscriptionGateway
 from backend.interact import handle
 from backend.models import InboxCategory, PendingItem, ProgressEmitter, ProgressEvent
 from backend.wiring import create_brain
@@ -76,6 +78,8 @@ def _email_to_entry(item: PendingItem) -> dict:
         entry["draft"] = _support_draft_dict(item.draft)
     elif item.category == InboxCategory.EDITORIAL and item.editorial:
         entry["editorial"] = _editorial_dict(item.editorial)
+    elif item.category == InboxCategory.FAILED:
+        entry["notice"] = item.notice
     return entry
 
 
@@ -206,6 +210,10 @@ class StoreFeedbackRequest(BaseModel):
     text: str
     domain: str
 
+class TranscribeRequest(BaseModel):
+    audio_b64: str
+    mime_type: str
+
 
 # --- Brain endpoints ---
 
@@ -229,6 +237,12 @@ def process_stream(req: ProcessRequest):
 def command(req: CommandRequest) -> BrainResponse:
     result = brain.process_command(req.command, req.args, req.environment_id, req.user_id)
     return BrainResponse(result=result)
+
+
+@app.post("/transcribe")
+def transcribe(req: TranscribeRequest) -> BrainResponse:
+    """Speech to text for a voice message."""
+    return BrainResponse(result=TranscriptionGateway().transcribe(base64.b64decode(req.audio_b64), req.mime_type))
 
 
 @app.get("/capabilities")
@@ -258,14 +272,14 @@ def skip_editorial(req: UidRequest) -> BrainResponse:
 
 @app.post("/inbox/fetch-unread")
 def fetch_unread() -> BrainResponse:
-    """Fetch unread emails, classify each, return processed items with drafts."""
-    emails = inbox.fetch_unread()
-    results = []
-    for em in emails:
-        item = inbox.process(em)
-        if item:
-            results.append(_email_to_entry(item))
-    return BrainResponse(result=results)
+    """Handle the unread emails not handled yet, return the items that wait for the admin."""
+    return BrainResponse(result=[_email_to_entry(item) for item in inbox.poll()])
+
+@app.post("/inbox/ack")
+def ack_inbox(req: UidRequest) -> BrainResponse:
+    """The bot has shown the item to the admin: stop handing it out."""
+    inbox.ack(req.uid)
+    return BrainResponse(result="ok")
 
 @app.post("/inbox/revise-support")
 def revise_support(req: UidTextRequest) -> BrainResponse:

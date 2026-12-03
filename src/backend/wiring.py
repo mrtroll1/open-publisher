@@ -12,7 +12,6 @@ from backend.brain.dynamic import (
     ClassifyTeaching,
     TechSupport,
 )
-from backend.brain.dynamic.query_db import QueryDB
 from backend.brain.react import conversation_handler
 from backend.brain.router import Router
 from backend.brain.tool import register_tool
@@ -207,20 +206,18 @@ def _create_genai_instances(llm, db, embed, retriever) -> dict:
     }
 
 
-def _create_query_db_map(llm, query_gateways, db) -> dict:
-    query_db_map: dict = {}
-    for name, gw in query_gateways.items():
-        domain = name.removesuffix("_db")
-        query_db_map[name] = QueryDB(llm, gw, db, schema_domain=f"{domain}_db")
+def _sql_tool_gateways(query_gateways) -> dict:
+    """Read-only gateways behind the SQL tools: the external DBs and the agent's own."""
+    gateways = dict(query_gateways)
     own_db_gw = LocalQueryGateway(DATABASE_URL, name="agent")
     if own_db_gw.available:
-        query_db_map["agent_db"] = QueryDB(llm, own_db_gw, db, schema_domain="agent_db")
-    return query_db_map
+        gateways["agent_db"] = own_db_gw
+    return gateways
 
 
-def _register_tools(genai, memory, retriever, query_db_map, llm, db, redefine_gw) -> None:  # noqa: PLR0913
+def _register_tools(genai, memory, retriever, sql_gateways, llm, db, redefine_gw) -> None:  # noqa: PLR0913
     _register_core_tools(genai, memory, retriever, llm, db)
-    _register_domain_tools(query_db_map)
+    _register_domain_tools(sql_gateways, db)
     if redefine_gw:
         register_tool(make_subscribers_tool(redefine_gw))
     _register_optional_analytics()
@@ -241,13 +238,13 @@ def _register_core_tools(genai, memory, retriever, llm, db) -> None:
     register_tool(make_contractors_tool())
 
 
-def _register_domain_tools(query_db_map) -> None:
+def _register_domain_tools(sql_gateways, db) -> None:
     gen_invoice = GenerateInvoice(docs_gw=DocsGateway(), drive_gw=DriveGateway())
     register_tool(make_invoice_tool(gen_invoice))
     register_tool(make_get_invoices_tool())
     compute_budget = ComputeBudget(republic_gw=RepublicGateway(), redefine_gw=RedefineGateway())
     register_tool(make_budget_tool(compute_budget))
-    for tool in make_query_db_tools(query_db_map):
+    for tool in make_query_db_tools(sql_gateways, db):
         register_tool(tool)
 
 
@@ -277,8 +274,8 @@ def create_brain() -> BrainComponents:
     db, llm, embed, retriever, memory = _create_infrastructure(query_gateways.get("redefine_db"))
     retriever.embed_missing_in_background()
     genai = _create_genai_instances(llm, db, embed, retriever)
-    query_db_map = _create_query_db_map(llm, query_gateways, db)
-    _register_tools(genai, memory, retriever, query_db_map, llm, db, query_gateways.get("redefine_db"))
+    sql_gateways = _sql_tool_gateways(query_gateways)
+    _register_tools(genai, memory, retriever, sql_gateways, llm, db, query_gateways.get("redefine_db"))
     conv_handler = conversation_handler(llm, db, retriever)
     inbox_workflow = _create_inbox_workflow(llm, db, retriever, genai, query_gateways)
     authorizer = Authorizer(db)

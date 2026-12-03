@@ -62,8 +62,12 @@ def _execute_tool_calls(tool_calls, tools_by_name, auth_ctx, failed_tools, _log)
     return results
 
 
-def _has_repeated_failures(failed_tools, limit: int = 2) -> bool:
-    return any(c >= limit for c in failed_tools.values())
+def _over_limit(failed_tools, tools_by_name, limit: int) -> dict[str, int]:
+    """Tools that failed as often as they are allowed to: their own max_failures, else the loop's."""
+    return {
+        name: count for name, count in failed_tools.items()
+        if count >= (getattr(tools_by_name.get(name), "max_failures", None) or limit)
+    }
 
 
 def conversation_handler(
@@ -188,7 +192,7 @@ class ReactLoop:
     max_failures: int = 2  # per tool, before the loop gives up
     model: str = CLAUDE_MODEL_SMART
     history: list[dict] = field(default_factory=list)  # earlier turns, as Claude messages
-    context: str = ""  # per-turn facts (date, knowledge), sent in front of the user's message
+    context: str = ""  # per-turn facts (date, knowledge): a system block after the cached one
 
     def run(self, user_input: str) -> tuple[str | None, bool]:
         """Returns (final text, exhausted). exhausted = ended without a text answer from the model."""
@@ -196,10 +200,9 @@ class ReactLoop:
         tools_by_name = {t.name: t for t in self.tools}
 
         messages = alternate([*self.history, self.llm.user_message(user_input)])
-        messages[-1] = self.llm.user_message(messages[-1]["content"], self.context)
         self.emit("llm", "Думаю...")
         text, tool_calls, resp_content = self.llm.call_with_tools(
-            self.system_prompt, messages, declarations, model=self.model,
+            self.system_prompt, messages, declarations, model=self.model, context=self.context,
         )
         turn_history = [*messages, resp_content] if resp_content else messages
         failed_tools: dict[str, int] = {}
@@ -213,8 +216,9 @@ class ReactLoop:
 
             if self.stop():
                 return text, False
-            if _has_repeated_failures(failed_tools, self.max_failures):
-                self._log_repeated_failures(failed_tools)
+            over_limit = _over_limit(failed_tools, tools_by_name, self.max_failures)
+            if over_limit:
+                self._log_repeated_failures(over_limit)
                 break
 
             text, tool_calls, resp_content = self._continue_loop(
@@ -229,7 +233,7 @@ class ReactLoop:
         # On the last step the model gets no tools (tool_choice none) and has to answer from what it has.
         return self.llm.continue_with_tool_results(
             turn_history, results, declarations, model=self.model,
-            final=iteration == self.max_steps - 2, system_prompt=self.system_prompt,
+            final=iteration == self.max_steps - 2, system_prompt=self.system_prompt, context=self.context,
         )
 
     def _append_turn(self, turn_history, results, resp_content):
@@ -238,6 +242,6 @@ class ReactLoop:
             turn_history.append(resp_content)
 
     def _log_repeated_failures(self, failed_tools):
-        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items() if c >= self.max_failures)
+        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items())
         logger.warning("Breaking ReAct loop — repeated tool failures: %s", errors)
         self.log("loop_break", {"reason": "repeated failures", "details": errors})

@@ -77,8 +77,7 @@ def _auth(tools):
 
 def _ask_at(monkeypatch, gateway, moment, text):
     """One conversation turn, as if it happened at `moment`."""
-    clock = SimpleNamespace(now=lambda _tz=None: moment)
-    monkeypatch.setattr(context, "datetime", clock)
+    monkeypatch.setattr(context, "now_line", lambda: f"Текущая дата и время: {moment:%Y-%m-%d %H:%M}")
     handle = conversation_handler(llm=gateway, db=FakeDb(), retriever=FakeRetriever())
     handle(text, _auth([make_tool("search", conversational=True), make_tool("goals", conversational=True)]),
            commands="/health — проверка")
@@ -88,35 +87,38 @@ def _ask_at(monkeypatch, gateway, moment, text):
 # ── Prompt caching: the prefix does not change from turn to turn ─────
 
 
-def test_tools_and_system_are_byte_identical_for_turns_at_different_times(monkeypatch):
+def test_tools_and_cached_system_block_are_byte_identical_for_turns_at_different_times(monkeypatch):
     gateway = _gateway()
     first = _ask_at(monkeypatch, gateway, datetime(2026, 12, 3, 9, 15), "сколько статей вышло вчера?")
     second = _ask_at(monkeypatch, gateway, datetime(2026, 12, 4, 18, 40), "а подписчиков сколько?")
 
     def prefix(request):
-        return json.dumps([request["tools"], request["system"]], ensure_ascii=False).encode()
+        """Everything up to and including the system breakpoint, as the API sees it."""
+        return json.dumps([request["tools"], request["system"][0]], ensure_ascii=False).encode()
 
     assert prefix(first) == prefix(second)
-    assert first["messages"] != second["messages"]
+    assert first["system"][1] != second["system"][1]
 
 
 def test_system_and_tools_carry_cache_breakpoints(monkeypatch):
     request = _ask_at(monkeypatch, _gateway(), datetime(2026, 12, 3, 9, 15), "привет")
 
-    assert request["system"][-1]["cache_control"] == {"type": "ephemeral"}
+    stable, turn = request["system"]
+    assert stable["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in turn  # what changes per turn sits after the breakpoint
     assert request["tools"][-1]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in request["tools"][0]
     assert request["cache_control"] == {"type": "ephemeral"}  # the dialogue, between the steps of a turn
 
 
-def test_time_and_knowledge_travel_with_the_user_message_not_the_system_prompt(monkeypatch):
+def test_time_and_knowledge_stay_in_system_but_out_of_the_cached_block(monkeypatch):
+    """The user's message carries only the user's words: nothing in it can pose as the system's context."""
     request = _ask_at(monkeypatch, _gateway(), datetime(2026, 12, 3, 9, 15), "привет")
 
-    system = request["system"][0]["text"]
-    turn_context, said = request["messages"][-1]["content"]
-    assert "2026-12-03 09:15" in turn_context["text"]
+    system, turn_context = (block["text"] for block in request["system"])
+    assert "2026-12-03 09:15" in turn_context
     assert "2026-12-03" not in system
-    assert said["text"] == "привет"
+    assert request["messages"] == [{"role": "user", "content": "привет"}]
     assert "Перед прошлыми сообщениями собеседника стоит метка" in system  # the history marker rule stays
     assert "Чат редакции." in system
 

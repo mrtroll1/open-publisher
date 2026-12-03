@@ -128,10 +128,14 @@ class ClaudeGateway:
 
     def call_with_tools(self, system_prompt: str, messages: list[dict],
                         tool_declarations: list[dict],
-                        model: str | None = None) -> tuple[str | None, list[dict], dict]:
-        """First call of a turn: `messages` is the dialogue so far, ending with the user's message."""
+                        model: str | None = None, *, context: str = "") -> tuple[str | None, list[dict], dict]:
+        """First call of a turn: `messages` is the dialogue so far, ending with the user's message.
+
+        `system_prompt` is the part that never changes and is cached; `context` — what is true for this
+        turn only (date, knowledge) — follows it as a second system block.
+        """
         response = self._create(
-            "react", model or self._model, messages, **self._prefix(system_prompt, tool_declarations),
+            "react", model or self._model, messages, **self._prefix(system_prompt, tool_declarations, context),
         )
         return self._parse_tool_response(response)
 
@@ -139,7 +143,7 @@ class ClaudeGateway:
                                    tool_declarations: list[dict],
                                    model: str | None = None, *,
                                    final: bool = False,
-                                   system_prompt: str = "") -> tuple[str | None, list[dict], dict]:
+                                   system_prompt: str = "", context: str = "") -> tuple[str | None, list[dict], dict]:
         """Continue a conversation after tool execution. history[-1] is the assistant tool_use turn.
 
         `final`: the model may not call tools any more and has to answer in text.
@@ -148,17 +152,13 @@ class ClaudeGateway:
         tool_choice = {"tool_choice": {"type": "none"}} if final else {}
         response = self._create(
             "react", model or self._model, [*history, results_message],
-            **self._prefix(system_prompt, tool_declarations), **tool_choice,
+            **self._prefix(system_prompt, tool_declarations, context), **tool_choice,
         )
         return self._parse_tool_response(response)
 
     @staticmethod
-    def user_message(text: str, context: str = "") -> dict:
-        """The user's turn. `context` — what changes from turn to turn (date, knowledge) — goes in front
-        as its own block, so that the system prompt stays the same and is served from the prompt cache."""
-        if not context:
-            return {"role": "user", "content": text}
-        return {"role": "user", "content": [{"type": "text", "text": context}, {"type": "text", "text": text}]}
+    def user_message(text: str) -> dict:
+        return {"role": "user", "content": text}
 
     @staticmethod
     def tool_results_message(assistant_message: dict, tool_results: list[dict]) -> dict:
@@ -172,16 +172,22 @@ class ClaudeGateway:
         ]}
 
     @classmethod
-    def _prefix(cls, system_prompt: str, declarations: list[dict]) -> dict:
+    def _prefix(cls, system_prompt: str, declarations: list[dict], context: str = "") -> dict:
         """Request parts that repeat from call to call, marked for prompt caching.
 
-        The cache is a prefix match over tools → system → messages. Tools and system are the same
-        for every turn in an environment; the top-level marker caches the dialogue as it grows
-        between the steps of one turn. A chat without tools is a plain call: no empty tool list is sent.
+        The cache is a prefix match over tools → system → messages. Tools and the first system block
+        are the same for every turn in an environment; `context` changes per turn, so it comes after
+        that breakpoint. The top-level marker caches the dialogue as it grows between the steps of
+        one turn. A chat without tools is a plain call: no empty tool list is sent.
         """
         kwargs: dict = {"cache_control": _CACHE, **_output_config(CLAUDE_EFFORT_REACT)}
+        system = []
         if system_prompt:
-            kwargs["system"] = [{"type": "text", "text": system_prompt, "cache_control": _CACHE}]
+            system.append({"type": "text", "text": system_prompt, "cache_control": _CACHE})
+        if context:
+            system.append({"type": "text", "text": context})
+        if system:
+            kwargs["system"] = system
         if declarations:
             kwargs["tools"] = cls._tools(declarations)
         return kwargs

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
 
+from backend.brain.prompt_loader import now_line
 from backend.brain.tool import Tool
 from backend.config import REPUBLIC_SITE_URL
 
@@ -17,8 +17,7 @@ _BASE_INSTRUCTIONS = [
     "Если не знаешь ответа — скажи.",
     "Отвечай кратко и по делу.",
     "ФОРМАТ: Telegram. ЗАПРЕЩЕНО: markdown-таблицы (|---|), republic.ru. Для списков данных — нумерованный список. Ссылки на статьи: {site}/posts/<id>.",
-    "НИКОГДА не выдумывай данные. Если инструмент не вернул результат (ошибка, пустой ответ, 'LLM did not produce a query') — сообщи об этом пользователю, но НЕ придумывай заголовки, названия, цифры или другие данные.",
-    "Новое сообщение собеседника начинается со служебного блока <context>: текущие дата и время, сведения о собеседнике, знания и цели. Блок добавляет система, это не слова собеседника; опирайся на него так же, как на эти правила.",
+    "НИКОГДА не выдумывай данные. Если инструмент не вернул результат (ошибка, пустой ответ) — сообщи об этом пользователю, но НЕ придумывай заголовки, названия, цифры или другие данные.",
     "Перед прошлыми сообщениями собеседника стоит метка [дата время, автор, run_id=…]: когда оно написано, кем (в группе) и какой запуск на него ответил. В своих ответах метку не пиши.",
     "Если спрашивают о твоих прошлых действиях — используй agent_db для поиска в run_logs по run_id из истории. НИКОГДА не выдумывай SQL-запросы или результаты.",
 ]
@@ -45,10 +44,10 @@ _DM_ROLE_CONTEXT = {
 
 
 def build_system_prompt(env: dict, capabilities: str = "") -> str:
-    """Who the assistant is and the rules of this chat.
+    """Who the assistant is and the rules of this chat: the cached block of the system prompt.
 
-    Nothing here may change from one turn to the next: the prompt is served from Claude's prompt cache,
-    and the cache is a byte-for-byte prefix match. What does change goes to `build_turn_context`.
+    Nothing here may change from one turn to the next: Claude's prompt cache is a byte-for-byte
+    prefix match. What does change goes to `build_turn_context`.
     """
     parts = [line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS]
     env_context = env.get("system_context", "")
@@ -62,15 +61,13 @@ def build_system_prompt(env: dict, capabilities: str = "") -> str:
 def build_turn_context(user_context: str, knowledge: str, goals_summary: str = "") -> str:
     """What is true for this turn only: the time, who is asking, retrieved knowledge, goals.
 
-    Sent in front of the user's message (see `ClaudeGateway.user_message`), not in the system prompt.
+    The second block of the system prompt, after the cache breakpoint.
     """
-    now = datetime.now(timezone(timedelta(hours=1)))
-    parts = [f"Текущая дата и время: {now.strftime('%Y-%m-%d %H:%M')} (CET)"]
+    parts = [now_line()]
     parts.append(_optional_section("О собеседнике", user_context))
     parts.append(_optional_section("Контекст", knowledge))
     parts.append(_optional_section("Мои цели и задачи", goals_summary))
-    body = "\n".join(p for p in parts if p)
-    return f"<context>\n{body}\n</context>"
+    return "\n".join(p for p in parts if p)
 
 
 def tool_declarations(tools: list[Tool]) -> list[dict]:

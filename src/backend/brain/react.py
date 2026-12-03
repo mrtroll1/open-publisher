@@ -10,10 +10,11 @@ from typing import Any
 
 from backend.brain import capabilities
 from backend.brain.authorizer import AuthContext
-from backend.brain.context import build_system_prompt, tool_declarations
+from backend.brain.context import build_system_prompt, build_turn_context, tool_declarations
 from backend.brain.history import alternate, load_history
 from backend.brain.tool import Tool, ToolContext
 from backend.config import CLAUDE_MODEL_SMART
+from backend.infrastructure import llm_journal
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
@@ -79,10 +80,10 @@ def conversation_handler(
         auth.ctx.env["role"] = auth.role
         commands = kwargs.get("commands", "")  # пусто у автономных задач: там нет собеседника
         system_prompt = build_system_prompt(
-            auth.ctx.env, ctx.user_context, ctx.knowledge,
-            goals_summary=ctx.goals_summary,
+            auth.ctx.env,
             capabilities=capabilities.for_prompt(auth.tools, commands) if commands else "",
         )
+        turn_context = build_turn_context(ctx.user_context, ctx.knowledge, ctx.goals_summary)
         conv_tools = [t for t in auth.tools if t.conversational]
         ctx.log("input", {
             "user_input": input,
@@ -92,7 +93,7 @@ def conversation_handler(
             "history": {"messages": len(ctx.history), "from_reply": ctx.parent_id is not None},
             "knowledge": ctx.retrieved,
         })
-        return ctx.react_loop(system_prompt, conv_tools)
+        return ctx.react_loop(system_prompt, conv_tools, turn_context)
 
     return handle
 
@@ -160,10 +161,11 @@ class _ConversationContext:
         if self.auth.role == "admin":
             self.goals_summary = self.db.get_active_goals_summary()
 
-    def react_loop(self, system_prompt: str, conv_tools: list[Tool]) -> dict:
+    def react_loop(self, system_prompt: str, conv_tools: list[Tool], turn_context: str = "") -> dict:
         loop = ReactLoop(self.llm, system_prompt, conv_tools, self.auth.ctx,
-                         log=self.log, emit=self._emit, history=self.history)
-        text, exhausted = loop.run(self.input)
+                         log=self.log, emit=self._emit, history=self.history, context=turn_context)
+        with llm_journal.attributed_to(self.log):
+            text, exhausted = loop.run(self.input)
         fallback = "Превышен лимит шагов." if exhausted else "Не удалось сформировать ответ."
         return self._reply(text or fallback)
 
@@ -186,6 +188,7 @@ class ReactLoop:
     max_failures: int = 2  # per tool, before the loop gives up
     model: str = CLAUDE_MODEL_SMART
     history: list[dict] = field(default_factory=list)  # earlier turns, as Claude messages
+    context: str = ""  # per-turn facts (date, knowledge), sent in front of the user's message
 
     def run(self, user_input: str) -> tuple[str | None, bool]:
         """Returns (final text, exhausted). exhausted = ended without a text answer from the model."""
@@ -193,6 +196,7 @@ class ReactLoop:
         tools_by_name = {t.name: t for t in self.tools}
 
         messages = alternate([*self.history, self.llm.user_message(user_input)])
+        messages[-1] = self.llm.user_message(messages[-1]["content"], self.context)
         self.emit("llm", "Думаю...")
         text, tool_calls, resp_content = self.llm.call_with_tools(
             self.system_prompt, messages, declarations, model=self.model,
@@ -222,15 +226,10 @@ class ReactLoop:
 
     def _continue_loop(self, turn_history, results, declarations, iteration):
         self.emit("llm", f"Думаю... (шаг {iteration + 2})")
-        is_last_step = iteration == self.max_steps - 2
-        final_hint = (
-            "\n\n[SYSTEM: это последний доступный шаг. "
-            "Сформулируй финальный ответ на основе уже полученных данных. "
-            "НЕ вызывай инструменты.]"
-        ) if is_last_step else None
+        # On the last step the model gets no tools (tool_choice none) and has to answer from what it has.
         return self.llm.continue_with_tool_results(
             turn_history, results, declarations, model=self.model,
-            extra_instruction=final_hint, system_prompt=self.system_prompt,
+            final=iteration == self.max_steps - 2, system_prompt=self.system_prompt,
         )
 
     def _append_turn(self, turn_history, results, resp_content):

@@ -11,6 +11,8 @@ class RecursionLimitError(Exception):
 
 class BaseGenAI:
     MAX_DEPTH = 5
+    SCHEMA: dict | None = None  # JSON schema of the answer: the API then guarantees its shape
+    EFFORT = ""  # empty = the model's default
 
     def __init__(self, llm: ClaudeGateway):
         self._llm = llm
@@ -32,7 +34,7 @@ class BaseGenAI:
         raise NotImplementedError
 
     def _call_ai(self, prompt: str) -> dict:
-        return self._llm.call(prompt, self._model)
+        return self._llm.call(prompt, self._model, schema=self.SCHEMA, effort=self.EFFORT)
 
     def _parse_response(self, raw: dict) -> dict:
         raise NotImplementedError

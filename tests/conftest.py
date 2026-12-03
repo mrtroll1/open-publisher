@@ -25,6 +25,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from backend.brain.tool import TOOLS, Tool
+from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 
 # ── Fake DB ──────────────────────────────────────────────────────────
 
@@ -43,6 +44,7 @@ class FakeDb:
         self.tasks: dict[str, dict] = {}
         self.goal_progress: list[dict] = []
         self.notifications: list[dict] = []
+        self.llm_usage: list[dict] = []  # per-model token totals, as llm_usage_since returns them
 
     def get_environment(self, env_id: str) -> dict | None:
         return self.environments.get(env_id)
@@ -178,6 +180,12 @@ class FakeDb:
         self.notifications.append(entry)
         return entry
 
+    def notified_within(self, type: str, period) -> bool:
+        return any(n["type"] == type and n["created_at"] > datetime.now(UTC) - period for n in self.notifications)
+
+    def llm_usage_since(self, since) -> list[dict]:
+        return self.llm_usage
+
     def get_pending_notifications(self) -> list[dict]:
         return [n for n in self.notifications if not n["read"]]
 
@@ -216,6 +224,8 @@ class FakeLLM:
         self._responses: list = []
         self._tool_responses: list = []
         self.sent_messages: list[list[dict]] = []  # what each call_with_tools received
+        self.call_options: list[dict] = []  # schema / effort of each call()
+        self.final_steps: list[bool] = []  # `final` of each continue_with_tool_results
 
     def enqueue(self, response: dict):
         self._responses.append(response)
@@ -224,7 +234,8 @@ class FakeLLM:
         """Queue a response for call_with_tools / continue_with_tool_results."""
         self._tool_responses.append((text, tool_calls))
 
-    def call(self, prompt: str, model: str = "") -> dict:
+    def call(self, prompt: str, model: str = "", **options) -> dict:
+        self.call_options.append(options)
         if self._responses:
             return self._responses.pop(0)
         return {"reply": "default fake reply"}
@@ -236,15 +247,16 @@ class FakeLLM:
             return text, tool_calls, MagicMock() if tool_calls else None
         return "default reply", None, None
 
-    def continue_with_tool_results(self, history, results, declarations, model="",  # noqa: PLR0913
-                                   extra_instruction=None, system_prompt=""):
+    def continue_with_tool_results(self, history, results, declarations, model="", *,  # noqa: PLR0913
+                                   final=False, system_prompt=""):
+        self.final_steps.append(final)
         if self._tool_responses:
             text, tool_calls = self._tool_responses.pop(0)
             return text, tool_calls, MagicMock() if tool_calls else None
         return "continued reply", None, None
 
-    def user_message(self, text):
-        return {"role": "user", "content": text}
+    def user_message(self, text, context=""):
+        return ClaudeGateway.user_message(text, context)
 
     def tool_results_message(self, assistant_message, results):
         return {"role": "user", "content": results}

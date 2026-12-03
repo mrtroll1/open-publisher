@@ -12,6 +12,18 @@ from backend.infrastructure.repositories.postgres import DbGateway
 
 logger = logging.getLogger(__name__)
 
+_TRIAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "needs": {"type": "array", "items": {
+            "type": "string", "enum": ["account_info", "subscription_info", "payments_info", "audit_log"],
+        }},
+        "lookup_email": {"type": "string"},
+    },
+    "required": ["needs", "lookup_email"],
+    "additionalProperties": False,
+}
+
 
 class TechSupport(BaseGenAI):
 
@@ -36,7 +48,7 @@ class TechSupport(BaseGenAI):
     def _triage(self, input: str) -> dict:
         knowledge = self._retriever.retrieve_full_domain("support_triage")
         prompt = load_template("email/support-triage.md", {"KNOWLEDGE": knowledge, "EMAIL": input})
-        return self._llm.call(prompt, CLAUDE_MODEL_FAST)
+        return self._llm.call(prompt, CLAUDE_MODEL_FAST, schema=_TRIAGE_SCHEMA)
 
     def _fetch_user_data(self, triage: dict, fallback_email: str) -> str:
         needs = triage.get("needs", [])

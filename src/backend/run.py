@@ -19,10 +19,12 @@ async def _goal_monitor_loop():
     from backend.brain.agent_executor import AgentTaskExecutor  # noqa: PLC0415
     from backend.brain.react import conversation_handler  # noqa: PLC0415
     from backend.commands.goal_monitor import GoalMonitor  # noqa: PLC0415
+    from backend.commands.llm_spend import LlmSpendMonitor  # noqa: PLC0415
 
     conv_fn = conversation_handler(llm, db, retriever)
     executor = AgentTaskExecutor(conv_fn)
     monitor = GoalMonitor(db, llm, agent_executor=executor)
+    spend = LlmSpendMonitor(db)
     while True:
         await asyncio.sleep(GOAL_MONITOR_INTERVAL)
         try:
@@ -30,6 +32,10 @@ async def _goal_monitor_loop():
             logger.info("GoalMonitor: %s", result)
         except Exception:
             logger.exception("GoalMonitor failed")
+        try:
+            await asyncio.get_event_loop().run_in_executor(None, spend.run)
+        except Exception:
+            logger.exception("LlmSpendMonitor failed")
 
 
 @asynccontextmanager

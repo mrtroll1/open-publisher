@@ -5,6 +5,7 @@ from typing import Any
 from backend.brain.authorizer import Authorizer
 from backend.brain.router import Router
 from backend.brain.tool import TOOLS
+from backend.infrastructure.gateways.claude_gateway import LlmError
 
 
 class Brain:
@@ -15,6 +16,13 @@ class Brain:
         self._conversation_fn = conversation_fn
 
     def process(self, input: str, environment_id: str, user_id: str, **kwargs) -> Any:
+        try:
+            return self._process(input, environment_id, user_id, **kwargs)
+        except LlmError as e:
+            # No balance, rate limit, outage, refusal: the person gets a plain explanation, not a stack trace.
+            return {"reply": e.user_message}
+
+    def _process(self, input: str, environment_id: str, user_id: str, **kwargs) -> Any:
         progress = kwargs.get("progress")
         if progress:
             progress.emit("authorize", "Авторизация")

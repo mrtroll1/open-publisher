@@ -3,14 +3,74 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 import anthropic
 
-from backend.config import ANTHROPIC_API_KEY, CLAUDE_MODEL_FAST, CLAUDE_MODEL_SMART
+from backend.config import ANTHROPIC_API_KEY, CLAUDE_EFFORT_REACT, CLAUDE_MODEL_FAST, CLAUDE_MODEL_SMART
+from backend.infrastructure import llm_journal
+
+logger = logging.getLogger(__name__)
 
 _MAX_TOKENS = 16000
 _WEB_SEARCH_TOOL = {"type": "web_search_20260209", "name": "web_search", "max_uses": 5}
+_CACHE = {"type": "ephemeral"}
+_TRUNCATED = "[Ответ обрезан: модель упёрлась в лимит длины.]"
+
+
+class LlmError(Exception):
+    """A failed call whose `user_message` can be shown to the person who asked."""
+    user_message = "Не удалось получить ответ модели."
+
+    def __init__(self, detail: str = ""):
+        super().__init__(detail or self.user_message)
+
+
+class LlmRefusal(LlmError):
+    user_message = "Модель отказалась отвечать на этот запрос. Попробуйте сформулировать его иначе."
+
+
+class LlmTruncated(LlmError):
+    user_message = "Ответ модели не поместился в лимит длины. Попробуйте сузить запрос."
+
+
+_UNAVAILABLE = {
+    "billing": "ИИ-сервис сейчас недоступен: закончился баланс. Администратор уже получил сообщение.",
+    "rate_limit": "ИИ-сервис сейчас перегружен запросами. Попробуйте через пару минут.",
+    "unavailable": "ИИ-сервис сейчас недоступен. Попробуйте позже.",
+}
+
+
+class LlmUnavailable(LlmError):
+    """Anthropic did not serve the call (after the SDK's own retries); the admin has been told."""
+
+    def __init__(self, kind: str, detail: str):
+        super().__init__(detail)
+        self.kind = kind
+        self.user_message = _UNAVAILABLE[kind]
+
+
+def _failure_kind(error: anthropic.APIError) -> str | None:
+    """Failures of the service, not of the request: 402, 429, 5xx, no connection."""
+    status = getattr(error, "status_code", None)
+    # An exhausted prepaid balance may also come as a 400 "credit balance is too low".
+    if status == 402 or "credit balance" in str(error):
+        return "billing"
+    if status == 429:
+        return "rate_limit"
+    if isinstance(error, anthropic.APIConnectionError) or (status or 0) >= 500:
+        return "unavailable"
+    return None
+
+
+def _output_config(effort: str, schema: dict | None = None) -> dict:
+    config: dict = {}
+    if effort:
+        config["effort"] = effort
+    if schema:
+        config["format"] = {"type": "json_schema", "schema": schema}
+    return {"output_config": config} if config else {}
 
 
 class ClaudeGateway:
@@ -20,10 +80,22 @@ class ClaudeGateway:
         self._model = model
         self._client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
-    def _create(self, model: str, messages: list, **kwargs):
-        return self._client.messages.create(
-            model=model, max_tokens=_MAX_TOKENS, messages=messages, **kwargs,
-        )
+    def _create(self, call: str, model: str, messages: list, **kwargs):
+        """One API call: usage is journalled, a service failure reaches the admin, a refusal is an error."""
+        try:
+            response = self._client.messages.create(
+                model=model, max_tokens=_MAX_TOKENS, messages=messages, **kwargs,
+            )
+        except anthropic.APIError as e:
+            kind = _failure_kind(e)
+            if not kind:
+                raise
+            llm_journal.report_failure(kind, str(e))
+            raise LlmUnavailable(kind, str(e)) from e
+        llm_journal.record_usage(call, response)
+        if response.stop_reason == "refusal":
+            raise LlmRefusal
+        return response
 
     @staticmethod
     def _text(response) -> str:
@@ -32,15 +104,26 @@ class ClaudeGateway:
     def search_web(self, query: str, model: str | None = None) -> str:
         """Search the web via Claude's server-side web search tool."""
         messages = [{"role": "user", "content": query}]
-        response = self._create(model or CLAUDE_MODEL_SMART, messages, tools=[_WEB_SEARCH_TOOL])
+        response = self._create("web_search", model or CLAUDE_MODEL_SMART, messages, tools=[_WEB_SEARCH_TOOL])
         while response.stop_reason == "pause_turn":
             messages.append({"role": "assistant", "content": response.content})
-            response = self._create(model or CLAUDE_MODEL_SMART, messages, tools=[_WEB_SEARCH_TOOL])
+            response = self._create("web_search", model or CLAUDE_MODEL_SMART, messages, tools=[_WEB_SEARCH_TOOL])
         return self._text(response)
 
-    def call(self, prompt: str, model: str | None = None) -> dict:
-        """Send a prompt and return parsed JSON from the response."""
-        response = self._create(model or self._model, [{"role": "user", "content": prompt}])
+    def call(self, prompt: str, model: str | None = None, *,
+             schema: dict | None = None, effort: str = "") -> dict:
+        """Send a prompt and return parsed JSON. With `schema` the API itself guarantees the JSON shape."""
+        messages = [{"role": "user", "content": prompt}]
+        try:
+            response = self._create("json", model or self._model, messages, **_output_config(effort, schema))
+        except anthropic.BadRequestError:
+            if not schema:
+                raise
+            # The API turned the schema down (model or schema limits): the prompt still asks for JSON.
+            logger.warning("Structured output rejected, falling back to plain JSON", exc_info=True)
+            response = self._create("json", model or self._model, messages, **_output_config(effort))
+        if response.stop_reason == "max_tokens":
+            raise LlmTruncated
         return self._extract_json(self._text(response))
 
     def call_with_tools(self, system_prompt: str, messages: list[dict],
@@ -48,29 +131,34 @@ class ClaudeGateway:
                         model: str | None = None) -> tuple[str | None, list[dict], dict]:
         """First call of a turn: `messages` is the dialogue so far, ending with the user's message."""
         response = self._create(
-            model or self._model, messages,
-            system=system_prompt, **self._tools_kwarg(tool_declarations),
+            "react", model or self._model, messages, **self._prefix(system_prompt, tool_declarations),
         )
         return self._parse_tool_response(response)
 
     def continue_with_tool_results(self, history: list, tool_results: list[dict],  # noqa: PLR0913
                                    tool_declarations: list[dict],
-                                   model: str | None = None,
-                                   extra_instruction: str | None = None,
+                                   model: str | None = None, *,
+                                   final: bool = False,
                                    system_prompt: str = "") -> tuple[str | None, list[dict], dict]:
-        """Continue a conversation after tool execution. history[-1] is the assistant tool_use turn."""
+        """Continue a conversation after tool execution. history[-1] is the assistant tool_use turn.
+
+        `final`: the model may not call tools any more and has to answer in text.
+        """
         results_message = self.tool_results_message(history[-1], tool_results)
-        if extra_instruction:
-            results_message["content"].append({"type": "text", "text": extra_instruction})
+        tool_choice = {"tool_choice": {"type": "none"}} if final else {}
         response = self._create(
-            model or self._model, [*history, results_message],
-            system=system_prompt, tools=self._tools(tool_declarations),
+            "react", model or self._model, [*history, results_message],
+            **self._prefix(system_prompt, tool_declarations), **tool_choice,
         )
         return self._parse_tool_response(response)
 
     @staticmethod
-    def user_message(text: str) -> dict:
-        return {"role": "user", "content": text}
+    def user_message(text: str, context: str = "") -> dict:
+        """The user's turn. `context` — what changes from turn to turn (date, knowledge) — goes in front
+        as its own block, so that the system prompt stays the same and is served from the prompt cache."""
+        if not context:
+            return {"role": "user", "content": text}
+        return {"role": "user", "content": [{"type": "text", "text": context}, {"type": "text", "text": text}]}
 
     @staticmethod
     def tool_results_message(assistant_message: dict, tool_results: list[dict]) -> dict:
@@ -84,26 +172,42 @@ class ClaudeGateway:
         ]}
 
     @classmethod
-    def _tools_kwarg(cls, declarations: list[dict]) -> dict:
-        """A chat without tools is a plain call: no empty tool list is sent."""
-        return {"tools": cls._tools(declarations)} if declarations else {}
+    def _prefix(cls, system_prompt: str, declarations: list[dict]) -> dict:
+        """Request parts that repeat from call to call, marked for prompt caching.
+
+        The cache is a prefix match over tools → system → messages. Tools and system are the same
+        for every turn in an environment; the top-level marker caches the dialogue as it grows
+        between the steps of one turn. A chat without tools is a plain call: no empty tool list is sent.
+        """
+        kwargs: dict = {"cache_control": _CACHE, **_output_config(CLAUDE_EFFORT_REACT)}
+        if system_prompt:
+            kwargs["system"] = [{"type": "text", "text": system_prompt, "cache_control": _CACHE}]
+        if declarations:
+            kwargs["tools"] = cls._tools(declarations)
+        return kwargs
 
     @staticmethod
     def _tools(declarations: list[dict]) -> list[dict]:
-        return [
+        tools = [
             {"name": d["name"], "description": d["description"], "input_schema": d["parameters"]}
             for d in declarations
         ]
+        tools[-1]["cache_control"] = _CACHE
+        return tools
 
     @staticmethod
     def _parse_tool_response(response) -> tuple[str | None, list[dict], dict]:
         """Extract text and tool calls from a Claude response."""
+        text = ClaudeGateway._text(response) or None
+        message = {"role": "assistant", "content": response.content}
+        if response.stop_reason == "max_tokens":
+            # A tool call cut off mid-way has incomplete arguments: nothing is run, the user is told.
+            return (f"{text}\n\n{_TRUNCATED}" if text else _TRUNCATED), [], message
         tool_calls = [
             {"name": b.name, "args": dict(b.input)}
             for b in response.content if b.type == "tool_use"
         ]
-        text = ClaudeGateway._text(response) or None
-        return text, tool_calls, {"role": "assistant", "content": response.content}
+        return text, tool_calls, message
 
     @staticmethod
     def _extract_json(raw: str) -> dict:

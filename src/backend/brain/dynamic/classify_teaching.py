@@ -18,7 +18,22 @@ def _expiry(value) -> str | None:
     return expires.isoformat() if expires > date.today() else None
 
 
+_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "domain": {"type": "string"},
+        "tier": {"type": "string", "enum": ["core", "meta", "specific"]},
+        "visibility": {"type": "string",
+                           "enum": ["public", "environment", "role:editor", "role:admin", "user"]},
+        "expires_at": {"type": ["string", "null"]},
+    },
+    "required": ["domain", "tier", "visibility", "expires_at"],
+    "additionalProperties": False,
+}
+
+
 class ClassifyTeaching(BaseGenAI):
+    SCHEMA = _SCHEMA
 
     def __init__(self, llm: ClaudeGateway, db: DbGateway, embed: EmbeddingGateway):
         super().__init__(llm)

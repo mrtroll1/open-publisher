@@ -35,7 +35,9 @@ def _auth(tools=None):
 def _ask(fake_llm, db, text, **kwargs):
     handle = conversation_handler(llm=fake_llm, db=db, retriever=FakeRetriever())
     result = handle(text, _auth([make_tool("search", conversational=True)]), **kwargs)
-    return result, fake_llm.sent_messages[-1]
+    *earlier, last = fake_llm.sent_messages[-1]
+    _turn_context, said = last["content"]  # the turn's context block goes in front of what the user said
+    return result, [*earlier, {"role": "user", "content": said["text"]}]
 
 
 # ── Без реплая: последние реплики чата ───────────────────────────────

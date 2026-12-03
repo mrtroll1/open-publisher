@@ -216,7 +216,7 @@ def test_every_scenario_is_a_real_interaction():
 
 def test_agent_context_lists_commands_tools_and_contractor_actions():
     section = capabilities.for_prompt(TOOLS, "/health — Проверить доступность сайтов и сервисов")
-    prompt = build_system_prompt({}, "", "", capabilities=section)
+    prompt = build_system_prompt({}, capabilities=section)
 
     assert "/health — Проверить доступность сайтов и сервисов" in prompt
     for tool in capabilities.nl_tools(TOOLS):

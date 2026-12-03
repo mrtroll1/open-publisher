@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 from backend.infrastructure.repositories.postgres.base import BasePostgresRepo
 
@@ -191,6 +192,15 @@ class GoalRepo(BasePostgresRepo):
                 (type, json.dumps(payload, ensure_ascii=False)),
             )
             return _row_to_dict(cur, cur.fetchone())
+
+    def notified_within(self, type: str, period: timedelta) -> bool:
+        """Was a notification of this type created during the last `period`? Keeps repeats away from the admin."""
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM notifications WHERE type = %s AND created_at > NOW() - %s LIMIT 1",
+                (type, period),
+            )
+            return cur.fetchone() is not None
 
     def get_pending_notifications(self) -> list[dict]:
         with self._cursor() as cur:

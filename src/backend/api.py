@@ -78,6 +78,8 @@ def _email_to_entry(item: PendingItem) -> dict:
         entry["draft"] = _support_draft_dict(item.draft)
     elif item.category == InboxCategory.EDITORIAL and item.editorial:
         entry["editorial"] = _editorial_dict(item.editorial)
+    elif item.category == InboxCategory.FAILED:
+        entry["notice"] = item.notice
     return entry
 
 
@@ -270,14 +272,14 @@ def skip_editorial(req: UidRequest) -> BrainResponse:
 
 @app.post("/inbox/fetch-unread")
 def fetch_unread() -> BrainResponse:
-    """Fetch unread emails, classify each, return processed items with drafts."""
-    emails = inbox.fetch_unread()
-    results = []
-    for em in emails:
-        item = inbox.process(em)
-        if item:
-            results.append(_email_to_entry(item))
-    return BrainResponse(result=results)
+    """Handle the unread emails not handled yet, return the items that wait for the admin."""
+    return BrainResponse(result=[_email_to_entry(item) for item in inbox.poll()])
+
+@app.post("/inbox/ack")
+def ack_inbox(req: UidRequest) -> BrainResponse:
+    """The bot has shown the item to the admin: stop handing it out."""
+    inbox.ack(req.uid)
+    return BrainResponse(result="ok")
 
 @app.post("/inbox/revise-support")
 def revise_support(req: UidTextRequest) -> BrainResponse:

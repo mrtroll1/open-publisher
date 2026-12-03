@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from google import genai
 from google.genai import types
@@ -13,11 +14,20 @@ from backend.config import EMBEDDING_TIMEOUT_SECONDS, GEMINI_API_KEY
 logger = logging.getLogger(__name__)
 
 
-class MemoryUnavailableError(Exception):
-    """Nothing can be written to memory while the embedding service is down."""
+WRITE_UNAVAILABLE = "Память временно недоступна: не отвечает сервис эмбеддингов. Попробуйте позже."
+SEARCH_UNAVAILABLE = ("Поиск по памяти временно недоступен: не отвечает сервис эмбеддингов. "
+                      "Это не значит, что информации нет. Попробуйте позже.")
 
-    def __init__(self):
-        super().__init__("Память временно недоступна: не отвечает сервис эмбеддингов. Попробуйте позже.")
+
+class MemoryUnavailableError(Exception):
+    """Memory cannot be written or searched while the embedding service is down."""
+
+    def __init__(self, message: str = WRITE_UNAVAILABLE):
+        super().__init__(message)
+
+
+class EmbeddingPausedError(Exception):
+    """The embedding service failed a moment ago and is not called again yet."""
 
 
 def embed_or_none(embed, text: str, what: str) -> list[float] | None:
@@ -42,10 +52,12 @@ def embed_for_write(embed, text: str) -> list[float]:
 class EmbeddingGateway:
 
     def __init__(self, model: str = "gemini-embedding-001", dimensions: int = 256,
-                 timeout_seconds: float = EMBEDDING_TIMEOUT_SECONDS):
+                 timeout_seconds: float = EMBEDDING_TIMEOUT_SECONDS, pause_seconds: float = 60):
         self._model = model
         self._dimensions = dimensions
         self._timeout_ms = int(timeout_seconds * 1000)
+        self._pause_seconds = pause_seconds
+        self._paused_until = 0.0  # time.monotonic() until which the service is not called
         self._client: genai.Client | None = None
         self._client_lock = threading.Lock()
 
@@ -60,11 +72,19 @@ class EmbeddingGateway:
             return self._client
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        response = self._get_client().models.embed_content(
-            model=self._model,
-            contents=texts,
-            config=types.EmbedContentConfig(output_dimensionality=self._dimensions),
-        )
+        """After a failure the service is left alone for a while: every message would wait for the timeout."""
+        left = self._paused_until - time.monotonic()
+        if left > 0:
+            raise EmbeddingPausedError(f"embedding service failed recently, next attempt in {left:.0f}s")
+        try:
+            response = self._get_client().models.embed_content(
+                model=self._model,
+                contents=texts,
+                config=types.EmbedContentConfig(output_dimensionality=self._dimensions),
+            )
+        except Exception:
+            self._paused_until = time.monotonic() + self._pause_seconds
+            raise
         return [e.values for e in response.embeddings]
 
     def embed_one(self, text: str) -> list[float]:

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway, embed_for_write, embed_or_none
+from backend.infrastructure.gateways.embedding_gateway import (
+    SEARCH_UNAVAILABLE,
+    EmbeddingGateway,
+    MemoryUnavailableError,
+    embed_for_write,
+    embed_or_none,
+)
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
 
@@ -40,7 +46,8 @@ class MemoryService:
                limit: int = 5) -> list[dict]:
         embedding = embed_or_none(self._embed, query, "memory recall")
         if embedding is None:
-            return []
+            # An empty list would read as "nothing is known".
+            raise MemoryUnavailableError(SEARCH_UNAVAILABLE)
         entries = self._db.search_knowledge(
             embedding, role=role, user_id=user_id, environment=environment,
             domain=domain, limit=limit,

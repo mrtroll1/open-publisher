@@ -58,9 +58,19 @@ class KnowledgeRetriever:
     def search(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
                environment: str | None = None, domain: str | None = None,
                limit: int = 5, min_similarity: float = 0.6) -> list[dict]:
+        """Nothing is found while embeddings are down: core and meta knowledge still come from the DB."""
+        return self.search_or_none(
+            query, role=role, user_id=user_id, environment=environment,
+            domain=domain, limit=limit, min_similarity=min_similarity,
+        ) or []
+
+    def search_or_none(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
+                       environment: str | None = None, domain: str | None = None,
+                       limit: int = 5, min_similarity: float = 0.6) -> list[dict] | None:
+        """None when the search could not run, as opposed to an empty list when nothing matched."""
         embedding = embed_or_none(self._embed, query, "knowledge search")
         if embedding is None:
-            return []  # core and meta knowledge come from the DB without embeddings
+            return None
         entries = self._db.search_knowledge(
             embedding, role=role, user_id=user_id, environment=environment,
             domain=domain, limit=limit,

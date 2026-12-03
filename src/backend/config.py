@@ -1,6 +1,7 @@
 """Configuration: env vars, Google auth, business config."""
 
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -83,7 +84,24 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL_FAST = os.getenv("CLAUDE_MODEL_FAST", "")
 CLAUDE_MODEL_SMART = os.getenv("CLAUDE_MODEL_SMART", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-EMBEDDING_TIMEOUT_SECONDS = float(os.getenv("EMBEDDING_TIMEOUT_SECONDS", "15"))
+
+
+def _positive_seconds(name: str, default: float) -> float:
+    """A bad value must not stop the service: fall back to the default and say so."""
+    raw = os.getenv(name, "")
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0
+    if value > 0 and value != float("inf"):
+        return value
+    logging.getLogger(__name__).warning("%s=%r is not a positive number, using %s", name, raw, default)
+    return default
+
+
+EMBEDDING_TIMEOUT_SECONDS = _positive_seconds("EMBEDDING_TIMEOUT_SECONDS", 5)
 
 # --- Database ---
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent_dev_pass@db:5432/republic_agent")

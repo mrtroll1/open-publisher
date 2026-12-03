@@ -4,6 +4,7 @@ from conftest import make_tool
 
 from backend.brain import Brain
 from backend.brain.authorizer import AuthContext
+from backend.brain.router import Route
 from backend.brain.tool import ToolContext, register_tool
 
 
@@ -30,13 +31,13 @@ def _make_brain(auth, router_returns=None, conversation_returns=None):
 
 
 def test_router_returns_tool_executes_it():
-    tool = make_tool("greet", fn=lambda args, ctx: {"greeting": f"hello {args['input']}"})
+    tool = make_tool("greet", fn=lambda args, ctx: {"greeting": f"hello {args['name']}"})
     auth = _make_auth(tools=[tool])
-    brain = _make_brain(auth, router_returns=tool)
+    brain = _make_brain(auth, router_returns=Route(tool, {"name": "Ivanov"}))
 
-    result = brain.process("hi", "env1", "user1")
+    result = brain.process("say hi to Ivanov", "env1", "user1")
 
-    assert result == {"greeting": "hello hi"}
+    assert result == {"greeting": "hello Ivanov"}
 
 
 def test_router_returns_none_goes_to_conversation():
@@ -92,3 +93,11 @@ def test_process_command_passes_args_as_input():
     brain.process_command("teach", "https://example.com/article", "env1", "user1")
 
     assert received["input"] == "https://example.com/article"
+
+
+def test_routed_tool_result_is_shown_as_text_when_tool_formats_it():
+    tool = make_tool("goals", fn=lambda args, ctx: {"goals": ["a", "b"]})
+    tool.nl_format = lambda result: ", ".join(result["goals"])
+    brain = _make_brain(_make_auth(tools=[tool]), router_returns=Route(tool, {"action": "list"}))
+
+    assert brain.process("какие у меня цели", "env1", "user1") == {"text": "a, b"}

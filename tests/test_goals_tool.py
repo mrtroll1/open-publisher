@@ -105,3 +105,19 @@ def test_launch_missing_title(fake_db, fake_llm):
     tool = make_goals_tool(fake_db, fake_llm)
     result = tool.fn({"action": "launch"}, _ctx())
     assert "error" in result
+
+
+# ── Text for a direct (router) call ─────────────────────────────────
+
+
+def test_format_goal_list(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
+    assert tool.nl_format(tool.fn({"action": "list"}, _ctx())) == "Целей нет"
+
+    fake_db.create_goal("Запустить рассылку", priority=1, deadline="2026-12-31")
+    fake_db.create_goal("Обновить сайт", priority=2)
+
+    assert tool.nl_format(tool.fn({"action": "list"}, _ctx())) == (
+        "• Запустить рассылку — active, приоритет 1, до 2026-12-31\n"
+        "• Обновить сайт — active, приоритет 2"
+    )

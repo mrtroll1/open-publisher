@@ -141,6 +141,20 @@ _ACTIONS = {
 }
 
 
+def _format(result: dict) -> str:
+    """Text for the user when the router runs a read-only action directly."""
+    if "error" in result:
+        return result["error"]
+    if not result["goals"]:
+        return "Целей нет"
+    return "\n".join(_goal_line(g) for g in result["goals"])
+
+
+def _goal_line(goal: dict) -> str:
+    deadline = f", до {goal['deadline']}" if goal.get("deadline") else ""
+    return f"• {goal['title']} — {goal['status']}, приоритет {goal['priority']}{deadline}"
+
+
 def make_goals_tool(db, llm) -> Tool:
     def fn(args: dict, _ctx: ToolContext) -> dict:
         action = args.get("action", "list")
@@ -177,4 +191,6 @@ def make_goals_tool(db, llm) -> Tool:
         examples=["какие у меня цели?", "создай цель", "разбей цель на задачи", "статус цели"],
         nl_routable=True,
         conversational=True,
+        nl_actions=frozenset({"list"}),
+        nl_format=_format,
     )

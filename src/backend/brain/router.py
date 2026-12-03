@@ -38,13 +38,19 @@ def _command_desc(tool: Tool) -> str:
 
 
 def _tool_args(tool: Tool, text: str, classified: object) -> dict | None:
-    """Arguments for the tool, or None when the classifier did not fill in the required ones."""
+    """Arguments for the tool, or None when the router may not run it directly.
+
+    A tool with actions runs from the router only for its nl_actions (read-only ones);
+    anything else, or no action at all, is left to the conversation.
+    """
     if _takes_text(tool):
         return {tool.nl_param: text}
+    if not _properties(tool):
+        return {}
     if not isinstance(classified, dict):
-        classified = {}
+        return None
     args = {k: v for k, v in classified.items() if k in _properties(tool) and v not in (None, "")}
-    if any(name not in args for name in tool.parameters.get("required", [])):
+    if args.get("action") not in tool.nl_actions:
         return None
     return args
 

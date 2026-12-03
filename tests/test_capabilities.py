@@ -182,11 +182,13 @@ def test_tool_is_fully_described(tool):
 
 @pytest.mark.parametrize("tool", [t for t in TOOLS if t.nl_routable], ids=lambda t: t.name)
 def test_router_can_fill_tool_arguments(tool):
-    """Роутер либо отдаёт инструменту текст целиком (nl_param), либо заполняет объявленные аргументы."""
+    """Роутер либо отдаёт инструменту текст целиком (nl_param), либо выполняет его читающие действия."""
     properties = tool.parameters.get("properties", {})
-    takes_text = tool.nl_param in properties
-    assert takes_text or not properties or tool.parameters.get("required"), (
-        "инструменту с несколькими аргументами нужен required, иначе роутер вызовет его пустым")
+    if tool.nl_param in properties or not properties:
+        return
+    assert tool.nl_actions, "инструменту с action нужны nl_actions — что роутер может выполнить сразу"
+    assert tool.nl_actions <= set(properties["action"]["enum"])
+    assert tool.nl_format, "результат прямого вызова нужно показать текстом — nl_format"
 
 
 def test_router_prompt_mentions_only_routable_tools():

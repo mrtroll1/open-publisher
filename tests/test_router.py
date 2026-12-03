@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from conftest import FakeLLM, make_tool
 
 from backend.brain import Brain
@@ -9,6 +10,7 @@ from backend.brain.authorizer import AuthContext
 from backend.brain.router import Router
 from backend.brain.tool import Tool, ToolContext
 from backend.brain.tools.contractors import make_contractors_tool
+from backend.brain.tools.goals import make_goals_tool
 
 
 def _make_router(llm_response: dict):
@@ -97,6 +99,7 @@ def _structured_tool():
             "required": ["action"],
         },
         fn=lambda args, ctx: args,
+        nl_actions=frozenset({"lookup"}),
     )
 
 
@@ -130,10 +133,32 @@ def test_undeclared_and_empty_args_are_dropped():
     assert route.args == {"action": "lookup"}
 
 
-def test_missing_required_arg_goes_to_conversation():
-    router = _make_router({"command": "contractors", "args": ""})
+def test_missing_action_goes_to_conversation():
+    for args in ("", {}, {"name": "Иванов"}):
+        router = _make_router({"command": "contractors", "args": args})
 
-    assert router.route("что там с подрядчиками", [_structured_tool()]) is None
+        assert router.route("что там с подрядчиками", [_structured_tool()]) is None
+
+
+def test_action_outside_nl_actions_goes_to_conversation():
+    router = _make_router({"command": "contractors", "args": {"action": "get_rate", "name": "Иванов"}})
+
+    assert router.route("какая ставка у Иванова", [_structured_tool()]) is None
+
+
+@pytest.mark.parametrize("action", ["create_stub", "add_redirect", "set_rate"])
+def test_contractor_writes_never_run_from_router(action):
+    args = {"action": action, "name": "Иванов", "source_name": "A", "target_name": "B", "eur": 100}
+    router = _make_router({"command": "contractors", "args": args})
+
+    assert router.route("сделай что-нибудь с Ивановым", [make_contractors_tool()]) is None
+
+
+@pytest.mark.parametrize("action", ["launch", "create", "update", "plan", "progress", "status"])
+def test_goal_writes_never_run_from_router(action):
+    router = _make_router({"command": "goals", "args": {"action": action, "title": "Цель", "goal_id": "g1"}})
+
+    assert router.route("создай цель", [make_goals_tool(MagicMock(), MagicMock())]) is None
 
 
 def test_text_tool_gets_the_user_text_not_classifier_args():
@@ -174,4 +199,4 @@ def test_nl_contractor_lookup_end_to_end(mock_fuzzy, *_):
     result = brain.process("найди подрядчика Иванова", "env1", "u1")
 
     assert mock_fuzzy.call_args.args[0] == "Иванов"
-    assert result["contractors"][0]["name"] == "Иван Иванов"
+    assert result == {"text": "• Иван Иванов — stub (c1)"}

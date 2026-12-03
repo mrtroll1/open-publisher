@@ -29,7 +29,10 @@ class Brain:
         if progress:
             progress.emit("tool", f"Вызываю {route.tool.name}")
             auth.ctx.progress = progress
-        return route.tool.execute(route.args, auth.ctx)
+        result = route.tool.execute(route.args, auth.ctx)
+        if route.tool.nl_format:
+            return {"text": route.tool.nl_format(result)}
+        return result
 
     def process_command(self, command: str, args: str, environment_id: str, user_id: str) -> Any:
         auth = self.authorizer.authorize(environment_id, user_id)

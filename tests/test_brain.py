@@ -93,3 +93,11 @@ def test_process_command_passes_args_as_input():
     brain.process_command("teach", "https://example.com/article", "env1", "user1")
 
     assert received["input"] == "https://example.com/article"
+
+
+def test_routed_tool_result_is_shown_as_text_when_tool_formats_it():
+    tool = make_tool("goals", fn=lambda args, ctx: {"goals": ["a", "b"]})
+    tool.nl_format = lambda result: ", ".join(result["goals"])
+    brain = _make_brain(_make_auth(tools=[tool]), router_returns=Route(tool, {"action": "list"}))
+
+    assert brain.process("какие у меня цели", "env1", "user1") == {"text": "a, b"}

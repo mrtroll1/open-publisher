@@ -218,6 +218,9 @@ async def cmd_teach(message: types.Message, _state: FSMContext) -> None:
         logger.exception("Failed to store teaching")
         await message.answer("Не удалось сохранить.")
         return
+    if result.get("error"):
+        await message.answer(result["error"])
+        return
     confirmation = result.get("confirmation", "Запомнил!")
     domain = result.get("domain", "?")
     tier = result.get("tier", "?")
@@ -347,9 +350,11 @@ async def handle_kedit_reply(message: types.Message) -> bool:
 
     try:
         found = await backend_client.update_entry(entry_id, new_content)
-    except Exception:
+    except Exception as e:
         logger.exception("Failed to edit knowledge entry")
-        await message.answer(replies.knowledge.not_found)
+        # The backend says why, e.g. memory is unavailable.
+        known = isinstance(e, backend_client.BackendError)
+        await message.answer(str(e) if known else replies.knowledge.not_found)
         return True
     if not found:
         await message.answer(replies.knowledge.not_found)
@@ -371,6 +376,10 @@ async def cmd_ksearch(message: types.Message, _state: FSMContext) -> None:
     query = args[1].strip()
     try:
         results = await backend_client.memory_search(query)
+    except backend_client.BackendError as e:
+        logger.warning("Knowledge search failed: %s", e)
+        await message.answer(str(e))
+        return
     except Exception:
         logger.exception("Knowledge search failed")
         await message.answer("Ошибка поиска.")

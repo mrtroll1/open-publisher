@@ -71,6 +71,9 @@ def check_write(sql: str) -> None:
         raise ValueError("Нужен ровно один запрос INSERT, UPDATE или DELETE")
 
 
+LOCAL_STATEMENT_TIMEOUT_MS = 15_000
+
+
 class LocalQueryGateway:
     """Execute read-only SQL against a local postgres (no SSH tunnel)."""
 
@@ -90,14 +93,25 @@ class LocalQueryGateway:
         self._conn.autocommit = True
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict]:
+        """Each query runs in its own read-only transaction that is rolled back.
+
+        Whatever the query sets for the session (set_config) goes with the rollback,
+        so the next call starts read-only and with the timeout again.
+        """
         check_select(sql)
         self._ensure_conn()
         try:
             with self._conn.cursor() as cur:
+                cur.execute("BEGIN READ ONLY")
+                cur.execute(f"SET LOCAL statement_timeout = {LOCAL_STATEMENT_TIMEOUT_MS}")
                 cur.execute(sql, params or None)
                 cols = [desc[0] for desc in cur.description]
-                return [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
+                rows = [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
+                cur.execute("ROLLBACK")
+                return rows
         except Exception:
+            if self._conn:
+                self._conn.close()  # drops the open transaction
             self._conn = None
             raise
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import psycopg2
 
 from backend.config import ADMIN_TELEGRAM_IDS, DATABASE_URL
+from backend.infrastructure.repositories.postgres.readonly_role import sync_readonly_password
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class BasePostgresRepo:
     def init_schema(self):
         self._run_migrations()
         self._seed_bindings()
+        sync_readonly_password(self._get_conn())
 
     def _run_migrations(self):
         conn = self._get_conn()

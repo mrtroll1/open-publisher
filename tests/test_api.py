@@ -27,6 +27,8 @@ with patch("backend.wiring.create_brain", return_value=_fake_components):
 
 from fastapi.testclient import TestClient
 
+from backend.models import InboxCategory, IncomingEmail, PendingItem, SupportDraft
+
 
 @pytest.fixture
 def client():
@@ -91,12 +93,40 @@ def test_interact_returns_brain_response_shape(client):
 
 
 def test_inbox_fetch_unread_returns_list(client):
-    _fake_components.inbox.fetch_unread.return_value = []
+    _fake_components.inbox.poll.return_value = []
 
     r = client.post("/inbox/fetch-unread")
 
     assert r.status_code == 200
     assert r.json()["result"] == []
+
+
+def test_inbox_fetch_unread_returns_the_drafts_of_the_poll(client):
+    email = IncomingEmail(uid="g1", from_addr="r@x.io", subject="Help", body="hi", date="")
+    draft = SupportDraft(email=email, can_answer=True, draft_reply="answer")
+    _fake_components.inbox.poll.return_value = [
+        PendingItem(category=InboxCategory.TECH_SUPPORT, uid="g1", draft=draft)]
+
+    r = client.post("/inbox/fetch-unread")
+
+    [entry] = r.json()["result"]
+    assert (entry["uid"], entry["category"], entry["draft"]["draft_reply"]) == ("g1", "tech_support", "answer")
+
+
+def test_inbox_fetch_unread_returns_the_notice_about_a_failed_letter(client):
+    _fake_components.inbox.poll.return_value = [
+        PendingItem(category=InboxCategory.FAILED, uid="g2", notice="Не удалось обработать письмо")]
+
+    r = client.post("/inbox/fetch-unread")
+
+    assert r.json()["result"] == [{"category": "failed", "uid": "g2", "notice": "Не удалось обработать письмо"}]
+
+
+def test_inbox_ack(client):
+    r = client.post("/inbox/ack", json={"uid": "g1"})
+
+    assert r.status_code == 200
+    _fake_components.inbox.ack.assert_called_once_with("g1")
 
 
 def test_inbox_approve_support(client):

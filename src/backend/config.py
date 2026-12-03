@@ -108,6 +108,9 @@ STALE_KNOWLEDGE_MONTHS = int(os.getenv("STALE_KNOWLEDGE_MONTHS", "6"))
 
 # --- Database ---
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent_dev_pass@db:5432/republic_agent")
+# Password of the read-only role agent_ro (migration 023) that the agent_db tool connects as.
+# Not set — the tool is not registered: it never runs as the DATABASE_URL user, a superuser.
+AGENT_RO_DB_PASSWORD = os.getenv("AGENT_RO_DB_PASSWORD", "")
 
 # --- Email (support inbox via Gmail API) ---
 EMAIL_ADDRESS = os.getenv("EMAIL_ADDRESS", "")
@@ -219,7 +222,12 @@ BOT_USERNAME = os.getenv("BOT_USERNAME", "")
 
 # --- Scheduling intervals (seconds) ---
 EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "60"))
-EMAIL_RECENT_WINDOW = int(os.getenv("EMAIL_RECENT_WINDOW", "120"))
+# Letters are tracked by Gmail id (table email_inbox), not by arrival time. The window only bounds how
+# far back a poll looks, and so for how long a failing letter is retried. Gmail syntax: 3d, 12h.
+EMAIL_LOOKBACK = os.getenv("EMAIL_LOOKBACK", "3d")
+# One poll is one HTTP request from the bot (its timeout is 300 s): no new letter is started past these.
+EMAIL_POLL_BUDGET = int(os.getenv("EMAIL_POLL_BUDGET", "150"))
+EMAIL_MAX_ITEMS_PER_POLL = int(os.getenv("EMAIL_MAX_ITEMS_PER_POLL", "5"))
 EMAIL_IDLE_TIMEOUT = int(os.getenv("EMAIL_IDLE_TIMEOUT", "300"))
 EMAIL_ERROR_RETRY_DELAY = int(os.getenv("EMAIL_ERROR_RETRY_DELAY", "30"))
 

@@ -302,6 +302,7 @@ def _handler(fake_llm, monkeypatch, *, write=None):
     monkeypatch.setattr("backend.commands.draft_support.RepoGateway", MagicMock())
     db = MagicMock()
     db.save_message.return_value = "msg-1"
+    db.find_inbound_email.return_value = None
     db.get_thread_history.return_value = []
     agent = _agent(fake_llm, write=write, db=db)
     agent.lookup = MagicMock()
@@ -322,6 +323,19 @@ def test_draft_looks_up_identified_reader_and_carries_agent_result(fake_llm, mon
     assert "Reply-To: reader@x.io" in draft.request and '"id": "u-1"' in draft.request
     assert (draft.draft_reply, draft.findings, draft.can_answer) == ("Починил.", "не было связки", True)
     assert [a.sql for a in draft.pending_actions()] == [LINK_SQL]
+
+
+def test_retried_letter_is_not_stored_in_the_thread_twice(fake_llm, monkeypatch):
+    handler, _ = _handler(fake_llm, monkeypatch)
+    handler._db.find_inbound_email.return_value = "msg-first-attempt"
+    fake_llm.enqueue({"automated": False, "emails": [], "telegram": ""})
+    fake_llm.enqueue_tool_response(None, [_submit()])
+
+    draft = handler.draft_reply(_email())
+
+    handler._db.find_inbound_email.assert_called_once_with("e1")
+    assert draft._inbound_msg_id == "msg-first-attempt"
+    assert not [c for c in handler._db.save_message.call_args_list if c.kwargs.get("type") == "user"]
 
 
 def test_identify_falls_back_to_reply_to_address(fake_llm, monkeypatch):

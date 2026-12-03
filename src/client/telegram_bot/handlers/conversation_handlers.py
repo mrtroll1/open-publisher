@@ -218,6 +218,9 @@ async def cmd_teach(message: types.Message, _state: FSMContext) -> None:
         logger.exception("Failed to store teaching")
         await message.answer("Не удалось сохранить.")
         return
+    if result.get("error"):
+        await message.answer(result["error"])
+        return
     confirmation = result.get("confirmation", "Запомнил!")
     domain = result.get("domain", "?")
     tier = result.get("tier", "?")

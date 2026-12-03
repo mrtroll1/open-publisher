@@ -83,6 +83,7 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL_FAST = os.getenv("CLAUDE_MODEL_FAST", "")
 CLAUDE_MODEL_SMART = os.getenv("CLAUDE_MODEL_SMART", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+EMBEDDING_TIMEOUT_SECONDS = float(os.getenv("EMBEDDING_TIMEOUT_SECONDS", "15"))
 
 # --- Database ---
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent_dev_pass@db:5432/republic_agent")

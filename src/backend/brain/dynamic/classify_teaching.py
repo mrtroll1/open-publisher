@@ -4,7 +4,7 @@ from datetime import date
 
 from backend.brain.base_genai import BaseGenAI
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
-from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
+from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway, embed_or_none
 from backend.infrastructure.repositories.postgres import DbGateway
 from backend.infrastructure.repositories.postgres.knowledge_repo import clean_domain
 
@@ -29,8 +29,8 @@ class ClassifyTeaching(BaseGenAI):
         return "knowledge/classify-teaching.md"
 
     def _build_context(self, input: str, _context: dict) -> dict:
-        embedding = self._embed.embed_one(input)
-        similar = self._db.search_knowledge(embedding, limit=5)
+        embedding = embed_or_none(self._embed, input, "teaching classification")
+        similar = self._db.search_knowledge(embedding, limit=5) if embedding else []
         examples = "\n".join(e["content"][:200] for e in similar) if similar else "(пусто)"
 
         # Only described domains are offered: the rest are one-off topics.

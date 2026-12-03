@@ -11,6 +11,7 @@ from backend.commands.invoice.generate import GenerateInvoice
 from backend.commands.invoice.prepare import prepare_existing_invoice
 from backend.config import ADMIN_TELEGRAM_TAG
 from backend.infrastructure.gateways.docs_gateway import DocsGateway
+from backend.infrastructure.gateways.embedding_gateway import MemoryUnavailableError
 from backend.infrastructure.gateways.exchange_rate_gateway import ExchangeRateGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
@@ -97,6 +98,29 @@ class AdminHandlers:
             return respond([msg(f"Checkpoint пропущен: {task['title']}")])
 
         return respond([msg(f"Неизвестное действие: {action}")])
+
+    def schema_describe(self, payload: Payload, _ctx: InteractContext) -> dict:
+        """The button under a knowledge watch message: save the drafted schema changes as knowledge."""
+        from backend.api import db, retriever  # noqa: PLC0415
+
+        snapshot_id = payload.get("snapshot_id", "")
+        snapshot = db.get_schema_snapshot(snapshot_id)
+        if not snapshot or not snapshot["draft"]:
+            return respond([msg("Описание не найдено.")])
+        if not db.claim_schema_draft(snapshot_id):  # a double tap must not save two entries
+            return respond([msg("Уже сохранено.")])
+        try:
+            # tier specific: found by search when the tables come up, not carried in every prompt —
+            # the draft holds a guess. Never a new version of last week's similar-looking entry.
+            entry_id = retriever.store(snapshot["draft"], snapshot["db"], "schema_watch", tier="specific",
+                                       replace_duplicate=False)
+        except Exception as e:
+            db.release_schema_draft(snapshot_id)
+            if isinstance(e, MemoryUnavailableError):
+                return respond([msg(str(e))])
+            raise
+        db.mark_schema_described(snapshot_id, entry_id)
+        return respond([msg(f"Сохранено в знания {snapshot['db']}. Поправить текст: /kedit {entry_id}")])
 
     def generate(self, payload: Payload, ctx: InteractContext) -> dict:
         text = payload.get("text", "").strip()

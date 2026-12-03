@@ -10,6 +10,7 @@ from sshtunnel import SSHTunnelForwarder
 
 logger = logging.getLogger(__name__)
 
+_CONNECT_TIMEOUT_SECONDS = 10  # an unreachable database fails the call instead of hanging its thread
 _SELECT_RE = re.compile(r"^\s*(SELECT|WITH)\b", re.IGNORECASE)
 _WRITE_RE = re.compile(r"^\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 
@@ -182,6 +183,7 @@ class QueryGateway:
             dbname=self._db_name,
             user=self._db_user,
             password=self._db_pass,
+            connect_timeout=_CONNECT_TIMEOUT_SECONDS,
         )
         self._conn.autocommit = True
 

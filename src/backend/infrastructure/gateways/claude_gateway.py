@@ -112,17 +112,21 @@ class ClaudeGateway:
         return self._text(response)
 
     def call(self, prompt: str, model: str | None = None, *,
-             schema: dict | None = None, effort: str = "") -> dict:
-        """Send a prompt and return parsed JSON. With `schema` the API itself guarantees the JSON shape."""
+             schema: dict | None = None, effort: str = "", timeout: float | None = None) -> dict:
+        """Send a prompt and return parsed JSON. With `schema` the API itself guarantees the JSON shape.
+
+        `timeout` (seconds per attempt) is for background jobs that must not wait the SDK's ten minutes.
+        """
         messages = [{"role": "user", "content": prompt}]
+        limits = {"timeout": timeout} if timeout else {}
         try:
-            response = self._create("json", model or self._model, messages, **_output_config(effort, schema))
+            response = self._create("json", model or self._model, messages, **_output_config(effort, schema), **limits)
         except anthropic.BadRequestError as e:
             if not (schema and _SCHEMA_REJECTED.search(str(e))):
                 raise
             # The API turned the schema down (model or schema limits): the prompt still asks for JSON.
             logger.warning("Structured output rejected, falling back to plain JSON", exc_info=True)
-            response = self._create("json", model or self._model, messages, **_output_config(effort))
+            response = self._create("json", model or self._model, messages, **_output_config(effort), **limits)
         if response.stop_reason == "max_tokens":
             raise LlmTruncated
         return self._extract_json(self._text(response))

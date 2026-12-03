@@ -79,6 +79,21 @@ def test_approve_support_sends_reply_and_removes_pending():
     assert not wf.is_support_pending("e1")
 
 
+def test_draft_stays_pending_when_the_reply_failed_to_send():
+    wf, deps = _make_workflow()
+    email = _make_email()
+    wf.register_support_draft(email, SupportDraft(email=email, can_answer=True, draft_reply="Try restarting"))
+    deps["email_gw"].send_reply.side_effect = BrokenPipeError(32, "Broken pipe")
+
+    with pytest.raises(BrokenPipeError):
+        wf.approve_support("e1")
+
+    assert wf.is_support_pending("e1")
+    deps["db"].update_metadata.assert_not_called()
+    deps["email_gw"].mark_read.assert_not_called()
+    deps["tech_support"].save_outbound.assert_not_called()
+
+
 def test_skip_support_removes_pending_without_sending():
     wf, deps = _make_workflow()
     email = _make_email()
@@ -460,6 +475,16 @@ def test_admin_is_told_only_once(attempt):
     wf, _ = _failing_workflow(attempt)
 
     assert wf.poll() == []
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_long_error_is_cut_in_the_notice():
+    wf, deps = _failing_workflow(attempt=3)
+    deps["tech_support"].draft_reply.side_effect = RuntimeError("x" * 5000)
+
+    [item] = wf.poll()
+
+    assert len(item.notice) < 800
 
 
 def test_notice_names_the_letter_by_id_when_it_cannot_be_downloaded():

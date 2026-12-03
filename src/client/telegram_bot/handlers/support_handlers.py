@@ -199,7 +199,12 @@ async def handle_support_callback(callback: CallbackQuery) -> None:
         draft = await backend_client.execute_support(uid)
         await callback.message.edit_text(format_draft_text(draft), reply_markup=_support_buttons(draft))
     elif action == "send":
-        await backend_client.approve_support(uid)
+        try:
+            await backend_client.approve_support(uid)
+        except backend_client.BackendError as e:
+            # The draft is pending again and keeps its buttons.
+            await callback.message.answer(replies.tech_support.send_failed.format(error=str(e)[:500]))
+            return
         addr = draft.get("reply_to") or draft.get("from_addr", "")
         await _safe_edit_text(callback.message, replies.tech_support.reply_sent.format(addr=addr))
     elif action == "skip":

@@ -142,13 +142,18 @@ class InboxWorkflow:
         draft = self._pending_support.pop(uid, None)
         if not draft:
             return None
+        em = draft.email
+        try:
+            self._email_gw.send_reply(
+                em.reply_to or em.from_addr, em.subject,
+                draft.draft_reply, em.message_id, from_addr=em.to_addr,
+            )
+        except Exception:
+            # Not sent, or sent with the answer lost: the draft stays for the admin to decide.
+            self._pending_support[uid] = draft
+            raise
         if draft.decision_id:
             self._db.update_metadata(draft.decision_id, {"status": "APPROVED", "decided_by": "admin", "output": draft.draft_reply})
-        em = draft.email
-        self._email_gw.send_reply(
-            em.reply_to or em.from_addr, em.subject,
-            draft.draft_reply, em.message_id, from_addr=em.to_addr,
-        )
         self._email_gw.mark_read(uid)
         self._tech_support.save_outbound(uid, draft)
         return draft
@@ -264,7 +269,7 @@ class InboxWorkflow:
         # A draft that exists is the better news: the letter is only handled again, nobody is told.
         if attempt == FAILURES_BEFORE_NOTICE and uid not in self._outbox:
             letter = f"письмо от {email.from_addr}, тема «{email.subject}»" if email else f"письмо {uid} (не скачалось из Gmail)"
-            notice = (f"Не удалось обработать {letter}. Попыток: {attempt}, ошибка: {error!r}.\n"
+            notice = (f"Не удалось обработать {letter}. Попыток: {attempt}, ошибка: {repr(error)[:500]}.\n"
                       "Попытки продолжаются, письмо остаётся непрочитанным в Gmail.")
             self._outbox[uid] = _Delivery(PendingItem(category=InboxCategory.FAILED, uid=uid, notice=notice))
 
@@ -274,7 +279,7 @@ class InboxWorkflow:
         due = []
         for uid, delivery in list(self._outbox.items()):
             if not self._waits_for_admin(delivery.item):
-                del self._outbox[uid]
+                self._outbox.pop(uid, None)
                 continue
             if delivery.handed_out and now - delivery.last < REDELIVER_AFTER:
                 continue
@@ -282,7 +287,7 @@ class InboxWorkflow:
             delivery.last = now
             due.append(delivery.item)
             if delivery.handed_out >= MAX_HAND_OUTS:
-                del self._outbox[uid]
+                self._outbox.pop(uid, None)
         return due
 
     def _waits_for_admin(self, item: PendingItem) -> bool:

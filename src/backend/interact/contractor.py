@@ -49,6 +49,7 @@ from backend.interact.helpers import (
     respond,
     side_msg,
 )
+from backend.interact.images import UnreadableImageError, images_to_pdf, is_image
 from backend.models import (
     CONTRACTOR_CLASS_BY_TYPE,
     ArticleEntry,
@@ -97,8 +98,8 @@ MENU_ACTIONS = (
 
 # Что подрядчик может без команд и кнопок: действие interact → описание для /menu и контекста агента
 SCENARIOS = {
-    "document": "Прислать файл или фото — подписанный PDF сохраню и передам администратору, "
-                "от самозанятого приму как чек",
+    "document": "Прислать файл или фото — подписанный документ (PDF или фото страницы, из фото сам сделаю PDF) "
+                "сохраню и передам администратору, от самозанятого приму как чек",
     "receipt_link": "Самозанятым: прислать ссылку на чек из «Мой налог» — сохраню к счёту",
     "dm_text": "Написать вопрос текстом — сам не отвечаю, но передам администратору",
 }
@@ -376,6 +377,11 @@ class ContractorHandlers:
     def document(self, payload: Payload, ctx: InteractContext) -> dict:
         user_id = ctx["user_id"]
         contractor, _ = self._get_contractor(user_id)
+        try:
+            payload = self._photos_as_pdf(contractor, payload)
+        except UnreadableImageError:
+            return respond([msg("Не получилось открыть это изображение. Пришлите, пожалуйста, другое фото "
+                               f"или PDF.\n\nЕсли возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         # Samozanyaty: receipt upload
         if isinstance(contractor, SamozanyatyContractor) and payload.get("file_b64"):
             return self._handle_receipt_upload(contractor, payload, ctx)
@@ -406,7 +412,7 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if isinstance(contractor, GlobalContractor):
             return respond([msg(
-                "Мы ожидаем от вас подписанный PDF-документ. "
+                "Мы ожидаем от вас подписанный документ — PDF или фото подписанной страницы. "
                 "Пожалуйста, отправьте его в этот чат.\n\n"
                 f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         return respond([])
@@ -865,9 +871,26 @@ class ContractorHandlers:
         if not isinstance(contractor, GlobalContractor) or not payload.get("file_b64"):
             return None
         if not payload.get("mime", "").endswith("/pdf"):
-            return respond([msg("Пожалуйста, отправьте подписанный документ в формате PDF.\n\n"
+            return respond([msg("Пожалуйста, отправьте подписанный документ в формате PDF или фотографией.\n\n"
                                f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         return self._upload_signed_pdf(contractor, payload, progress)
+
+    def _photos_as_pdf(self, contractor, payload: Payload) -> Payload:
+        """A photo of the signed page is as good as a PDF: nobody should have to convert it by hand.
+
+        Global: any image becomes a PDF and goes the way of a signed PDF.
+        An album (several photos in one message) becomes one file for a receipt too — one page per photo.
+        """
+        if not isinstance(contractor, GlobalContractor | SamozanyatyContractor) or not payload.get("file_b64"):
+            return payload
+        more = payload.get("more_files_b64") or []
+        if not is_image(payload.get("mime", ""), payload.get("filename", "")):
+            return payload
+        if isinstance(contractor, SamozanyatyContractor) and not more:
+            return payload
+        pdf = images_to_pdf([base64.b64decode(page) for page in (payload["file_b64"], *more)])
+        return {**payload, "file_b64": base64.b64encode(pdf).decode(), "mime": "application/pdf",
+                "filename": f"{contractor.display_name}+Signed.pdf"}
 
     def _upload_signed_pdf(self, contractor, payload, progress):
         """The signed PDF belongs to the proforma we sent, not to whatever month is 'previous' today."""

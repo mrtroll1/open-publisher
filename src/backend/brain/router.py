@@ -50,7 +50,8 @@ def _tool_args(tool: Tool, text: str, classified: object) -> dict | None:
     if not isinstance(classified, dict):
         return None
     args = {k: v for k, v in classified.items() if k in _properties(tool) and v not in (None, "")}
-    if args.get("action") not in tool.nl_actions:
+    action = args.get("action")
+    if not isinstance(action, str) or action not in tool.nl_actions:
         return None
     return args
 

@@ -140,6 +140,12 @@ def test_missing_action_goes_to_conversation():
         assert router.route("что там с подрядчиками", [_structured_tool()]) is None
 
 
+def test_non_string_action_goes_to_conversation():
+    router = _make_router({"command": "contractors", "args": {"action": ["lookup"], "name": "Иванов"}})
+
+    assert router.route("найди подрядчика Иванова", [_structured_tool()]) is None
+
+
 def test_action_outside_nl_actions_goes_to_conversation():
     router = _make_router({"command": "contractors", "args": {"action": "get_rate", "name": "Иванов"}})
 

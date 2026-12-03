@@ -113,6 +113,22 @@ def test_inbox_fetch_unread_returns_the_drafts_of_the_poll(client):
     assert (entry["uid"], entry["category"], entry["draft"]["draft_reply"]) == ("g1", "tech_support", "answer")
 
 
+def test_inbox_fetch_unread_returns_the_notice_about_a_failed_letter(client):
+    _fake_components.inbox.poll.return_value = [
+        PendingItem(category=InboxCategory.FAILED, uid="g2", notice="Не удалось обработать письмо")]
+
+    r = client.post("/inbox/fetch-unread")
+
+    assert r.json()["result"] == [{"category": "failed", "uid": "g2", "notice": "Не удалось обработать письмо"}]
+
+
+def test_inbox_ack(client):
+    r = client.post("/inbox/ack", json={"uid": "g1"})
+
+    assert r.status_code == 200
+    _fake_components.inbox.ack.assert_called_once_with("g1")
+
+
 def test_inbox_approve_support(client):
     _fake_components.inbox.approve_support.return_value = None
 

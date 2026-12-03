@@ -9,6 +9,7 @@ import logging
 import re
 import threading
 import time
+from dataclasses import dataclass
 
 from backend.brain.dynamic.assess_editorial import AssessEditorial
 from backend.brain.dynamic.classify_inbox import ClassifyInbox
@@ -25,6 +26,19 @@ from backend.infrastructure.repositories.postgres import DbGateway
 from backend.models import EditorialItem, InboxCategory, IncomingEmail, PendingItem, SupportDraft
 
 logger = logging.getLogger(__name__)
+
+FAILURES_BEFORE_NOTICE = 3  # the admin is told once, on this failed attempt
+# An item the bot did not confirm is handed out again. A bot that never confirms (an older
+# version) gets it MAX_HAND_OUTS times in all.
+REDELIVER_AFTER = 600  # seconds
+MAX_HAND_OUTS = 3
+
+
+@dataclass
+class _Delivery:
+    item: PendingItem
+    handed_out: int = 0
+    last: float = 0.0
 
 
 def is_automated(email: IncomingEmail) -> bool:
@@ -53,6 +67,7 @@ class InboxWorkflow:
         self._pending_support: dict[str, SupportDraft] = {}
         self._pending_editorial: dict[str, EditorialItem] = {}
         self._poll_lock = threading.Lock()
+        self._outbox: dict[str, _Delivery] = {}
 
     # --- Full process flow ---
 
@@ -198,40 +213,84 @@ class InboxWorkflow:
     # --- Email access (used by listener) ---
 
     def poll(self) -> list[PendingItem]:
-        """Handle the unread letters not handled yet. Returns the items that wait for the admin.
+        """Handle the unread letters not handled yet. Returns the items to show to the admin.
 
         A letter counts as handled only after process() went through: one that failed is left for a
-        later poll and does not stop the others.
+        later poll and does not stop the others. An item is handed out until the bot confirms it
+        with ack(): the response of a poll may never reach the bot.
         """
         if not self._poll_lock.acquire(blocking=False):
             logger.info("Gmail poll skipped: the previous one is still running")
             return []
         try:
-            return self._poll()
+            self._handle_unread()
+            return self._hand_out()
         finally:
             self._poll_lock.release()
 
-    def _poll(self) -> list[PendingItem]:
+    def ack(self, uid: str) -> None:
+        """The bot has shown the item to the admin."""
+        self._outbox.pop(uid, None)
+
+    def _handle_unread(self) -> None:
         unread = self._email_gw.list_unread_ids()
         skip = self._db.emails_to_skip(unread)
         todo = [uid for uid in unread if uid not in skip]
         logger.info("Gmail poll: %d unread, %d to handle", len(unread), len(todo))
         deadline = time.monotonic() + EMAIL_POLL_BUDGET
-        items: list[PendingItem] = []
+        created = 0
         for n, uid in enumerate(todo):
-            if len(items) >= EMAIL_MAX_ITEMS_PER_POLL or time.monotonic() > deadline:
+            if created >= EMAIL_MAX_ITEMS_PER_POLL or time.monotonic() > deadline:
                 logger.info("Gmail poll: %d letters left for the next poll", len(todo) - n)
                 break
+            email = None
             try:
-                item = self.process(self._email_gw.fetch(uid))
+                email = self._email_gw.fetch(uid)
+                item = self.process(email)
+                if item:
+                    self._outbox[uid] = _Delivery(item)
+                    created += 1
+                self._db.mark_email_processed(uid, item.category if item else "ignored")
             except Exception as e:
-                attempt = self._db.mark_email_failed(uid, repr(e))
-                logger.exception("Email uid=%s failed (attempt %d), will be retried", uid, attempt)
+                logger.exception("Email uid=%s failed, will be retried", uid)
+                self._record_failure(uid, email, e)
+
+    def _record_failure(self, uid: str, email: IncomingEmail | None, error: Exception) -> None:
+        try:
+            attempt = self._db.mark_email_failed(uid, repr(error))
+        except Exception:
+            logger.exception("Email uid=%s: the failure was not recorded", uid)
+            return
+        # A draft that exists is the better news: the letter is only handled again, nobody is told.
+        if attempt == FAILURES_BEFORE_NOTICE and uid not in self._outbox:
+            letter = f"письмо от {email.from_addr}, тема «{email.subject}»" if email else f"письмо {uid} (не скачалось из Gmail)"
+            notice = (f"Не удалось обработать {letter}. Попыток: {attempt}, ошибка: {error!r}.\n"
+                      "Попытки продолжаются, письмо остаётся непрочитанным в Gmail.")
+            self._outbox[uid] = _Delivery(PendingItem(category=InboxCategory.FAILED, uid=uid, notice=notice))
+
+    def _hand_out(self) -> list[PendingItem]:
+        """Items not confirmed by the bot: new ones at once, the others again after a pause, a few times."""
+        now = time.monotonic()
+        due = []
+        for uid, delivery in list(self._outbox.items()):
+            if not self._waits_for_admin(delivery.item):
+                del self._outbox[uid]
                 continue
-            self._db.mark_email_processed(uid, item.category if item else "ignored")
-            if item:
-                items.append(item)
-        return items
+            if delivery.handed_out and now - delivery.last < REDELIVER_AFTER:
+                continue
+            delivery.handed_out += 1
+            delivery.last = now
+            due.append(delivery.item)
+            if delivery.handed_out >= MAX_HAND_OUTS:
+                del self._outbox[uid]
+        return due
+
+    def _waits_for_admin(self, item: PendingItem) -> bool:
+        if item.category == InboxCategory.TECH_SUPPORT:
+            return item.uid in self._pending_support
+        if item.category == InboxCategory.EDITORIAL:
+            return item.uid in self._pending_editorial
+        return True
 
     def idle_wait(self, timeout: int = 300) -> bool:
         return self._email_gw.idle_wait(timeout)

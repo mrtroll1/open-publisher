@@ -377,3 +377,106 @@ def test_poll_does_not_run_twice_at_once():
 
     assert wf.poll() == []
     deps["email_gw"].list_unread_ids.assert_not_called()
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_draft_is_returned_even_when_marking_it_processed_failed():
+    wf, deps = _polling_workflow(["a", "b"])
+    deps["db"].mark_email_processed.side_effect = [RuntimeError("db is down"), None]
+
+    assert [i.uid for i in wf.poll()] == ["a", "b"]
+
+
+# ── Poll: an item is handed out until the bot confirms it ───────────
+
+
+def _polled_once(unread=("a",)):
+    """Workflow after one poll that produced a draft per letter; the letters are processed by now."""
+    wf, deps = _polling_workflow(unread)
+    first = wf.poll()
+    deps["db"].emails_to_skip.return_value = set(unread)
+    return wf, deps, first
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_confirmed_item_is_not_handed_out_again():
+    wf, _, first = _polled_once()
+    wf.ack("a")
+
+    with patch("backend.commands.process_inbox.REDELIVER_AFTER", 0):
+        assert [i.uid for i in first] == ["a"]
+        assert wf.poll() == []
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_unconfirmed_item_waits_before_it_is_handed_out_again():
+    wf, _, _ = _polled_once()
+
+    assert wf.poll() == []
+
+
+@patch("backend.commands.process_inbox.REDELIVER_AFTER", 0)
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_unconfirmed_item_is_handed_out_three_times_in_all():
+    wf, _, first = _polled_once()
+
+    later = [wf.poll() for _ in range(4)]
+
+    assert [[i.uid for i in items] for items in [first, *later]] == [["a"], ["a"], ["a"], [], []]
+
+
+@patch("backend.commands.process_inbox.REDELIVER_AFTER", 0)
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_draft_the_admin_has_decided_on_is_not_handed_out_again():
+    wf, _, _ = _polled_once()
+    wf.skip_support("a")
+
+    assert wf.poll() == []
+
+
+# ── Poll: the admin is told about a letter that keeps failing ───────
+
+
+def _failing_workflow(attempt):
+    wf, deps = _polling_workflow(["bad"])
+    deps["tech_support"].draft_reply.side_effect = RuntimeError("402 Payment Required")
+    deps["db"].mark_email_failed.return_value = attempt
+    return wf, deps
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_admin_is_told_on_the_third_failure():
+    wf, _ = _failing_workflow(attempt=3)
+
+    [item] = wf.poll()
+
+    assert (item.category, item.uid) == (InboxCategory.FAILED, "bad")
+    assert "user@test.com" in item.notice and "Help" in item.notice and "402 Payment Required" in item.notice
+
+
+@pytest.mark.parametrize("attempt", [1, 2, 4])
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_admin_is_told_only_once(attempt):
+    wf, _ = _failing_workflow(attempt)
+
+    assert wf.poll() == []
+
+
+def test_notice_names_the_letter_by_id_when_it_cannot_be_downloaded():
+    wf, deps = _polling_workflow(["g42"])
+    deps["email_gw"].fetch.side_effect = BrokenPipeError(32, "Broken pipe")
+    deps["db"].mark_email_failed.return_value = 3
+
+    [item] = wf.poll()
+
+    assert "g42" in item.notice
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_failure_that_cannot_be_recorded_does_not_stop_the_batch():
+    wf, deps = _polling_workflow(["bad", "good"])
+    draft = deps["tech_support"].draft_reply.side_effect
+    deps["tech_support"].draft_reply.side_effect = [RuntimeError("boom"), draft(_make_email(uid="good"))]
+    deps["db"].mark_email_failed.side_effect = RuntimeError("db is down")
+
+    assert [i.uid for i in wf.poll()] == ["good"]

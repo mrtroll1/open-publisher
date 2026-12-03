@@ -89,19 +89,23 @@ def test_gmail_refusal_is_not_retried(gateway):
     assert _list(service).return_value.execute.call_count == 1
 
 
-def test_send_retries_on_a_dead_connection(gateway):
-    stale, fresh = MagicMock(), MagicMock()
-    _send(stale).side_effect = BrokenPipeError(32, "Broken pipe")
+def test_send_goes_over_a_new_connection_not_the_cached_one(gateway):
+    cached, fresh = MagicMock(), MagicMock()
+    _list(cached).return_value.execute.return_value = {}
+    gw = gateway(cached, fresh)
+    gw.list_unread_ids()
 
-    gateway(stale, fresh).send_reply("r@x.io", "Help", "answer")
+    gw.send_reply("r@x.io", "Help", "answer")
 
+    _send(cached).assert_not_called()
     _send(fresh).assert_called_once()
 
 
-def test_send_is_not_repeated_after_a_timeout(gateway):
-    stale, fresh = MagicMock(), MagicMock()
-    _send(stale).side_effect = TimeoutError()
+@pytest.mark.parametrize("error", [BrokenPipeError(32, "Broken pipe"), TimeoutError()])
+def test_send_is_never_repeated_the_letter_may_have_gone(gateway, error):
+    first, second = MagicMock(), MagicMock()
+    _send(first).side_effect = error
 
-    with pytest.raises(TimeoutError):
-        gateway(stale, fresh).send_reply("r@x.io", "Help", "answer")
-    _send(fresh).assert_not_called()
+    with pytest.raises(type(error)):
+        gateway(first, second).send_reply("r@x.io", "Help", "answer")
+    _send(second).assert_not_called()

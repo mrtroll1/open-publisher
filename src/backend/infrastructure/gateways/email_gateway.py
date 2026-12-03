@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import email
 import logging
+import threading
 import time
 from email.mime.text import MIMEText
 
@@ -30,6 +31,7 @@ class EmailGateway:
 
     def __init__(self):
         self._service = None
+        self._lock = threading.Lock()
 
     def _gmail(self):
         if self._service is None:
@@ -37,18 +39,22 @@ class EmailGateway:
             self._service = build("gmail", "v1", credentials=creds)
         return self._service
 
-    def _call(self, request, *, retry_timeout: bool = True):
+    def _call(self, request):
         """Run request(gmail). On a network error drop the cached client and try once more with a new one.
 
-        retry_timeout=False is for sending: a timed-out request may have been delivered.
+        Only for requests that are safe to repeat. One call at a time: httplib2 is not thread-safe.
         """
-        try:
-            return request(self._gmail()).execute()
-        except NETWORK_ERRORS as e:
-            self._service = None
-            if isinstance(e, TimeoutError) and not retry_timeout:
-                raise
-            logger.warning("Gmail network error, retrying with a new client: %r", e)
+        with self._lock:
+            try:
+                return request(self._gmail()).execute()
+            except NETWORK_ERRORS as e:
+                self._service = None
+                logger.warning("Gmail network error, retrying with a new client: %r", e)
+            return self._once(request)
+
+    def _once(self, request):
+        """Run request(gmail) on a new connection, never repeating it."""
+        self._service = None
         try:
             return request(self._gmail()).execute()
         except NETWORK_ERRORS:
@@ -99,9 +105,12 @@ class EmailGateway:
             msg["References"] = in_reply_to
 
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
-        self._call(lambda gmail: gmail.users().messages().send(
-            userId="me", body={"raw": raw},
-        ), retry_timeout=False)
+        # Never repeated: a network error can come after Gmail has already taken the letter.
+        # A new connection instead, so that a stale socket is not what fails it.
+        with self._lock:
+            self._once(lambda gmail: gmail.users().messages().send(
+                userId="me", body={"raw": raw},
+            ))
         logger.info("Sent reply to %s: %s", to, subject)
 
     def idle_wait(self, timeout: int = 300) -> bool:

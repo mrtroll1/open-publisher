@@ -11,7 +11,7 @@ from backend.brain.tool import TOOLS, ToolContext
 logger = logging.getLogger(__name__)
 
 # Tools available to autonomous agent tasks
-_AGENT_TOOLS = {"web_search", "web_scrape", "search", "republic_db", "agent_db", "teach", "code"}
+_AGENT_TOOLS = {"web_search", "web_scrape", "search", "republic_db", "agent_db", "describe_schema", "teach", "code"}
 
 
 class AgentTaskExecutor:

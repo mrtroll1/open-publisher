@@ -63,6 +63,7 @@ _HANDLERS = {
     "admin_legium_reply": _admin.legium_reply,
     "admin_remind_receipts": _admin.remind_receipts,
     "checkpoint_action": _admin.checkpoint_action,
+    "schema_describe": _admin.schema_describe,
 }
 
 

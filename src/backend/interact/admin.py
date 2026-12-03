@@ -11,6 +11,7 @@ from backend.commands.invoice.generate import GenerateInvoice
 from backend.commands.invoice.prepare import prepare_existing_invoice
 from backend.config import ADMIN_TELEGRAM_TAG
 from backend.infrastructure.gateways.docs_gateway import DocsGateway
+from backend.infrastructure.gateways.embedding_gateway import MemoryUnavailableError
 from backend.infrastructure.gateways.exchange_rate_gateway import ExchangeRateGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
 from backend.infrastructure.repositories.sheets.budget_repo import load_all_amounts
@@ -97,6 +98,25 @@ class AdminHandlers:
             return respond([msg(f"Checkpoint пропущен: {task['title']}")])
 
         return respond([msg(f"Неизвестное действие: {action}")])
+
+    def schema_describe(self, payload: Payload, _ctx: InteractContext) -> dict:
+        """The button under a knowledge watch message: save the drafted schema changes as knowledge."""
+        from backend.api import db, retriever  # noqa: PLC0415
+
+        snapshot_id = payload.get("snapshot_id", "")
+        snapshot = db.get_schema_snapshot(snapshot_id)
+        if not snapshot or not snapshot["draft"]:
+            return respond([msg("Описание не найдено.")])
+        if snapshot["knowledge_id"]:
+            return respond([msg(f"Уже сохранено: {snapshot['knowledge_id']}")])
+        try:
+            # A schema change is a new fact, not a new version of last week's similar-looking entry.
+            entry_id = retriever.store(snapshot["draft"], snapshot["db"], "schema_watch", tier="meta",
+                                       replace_duplicate=False)
+        except MemoryUnavailableError as e:
+            return respond([msg(str(e))])
+        db.mark_schema_described(snapshot_id, entry_id)
+        return respond([msg(f"Сохранено в знания {snapshot['db']} (meta). Поправить текст: /kedit {entry_id}")])
 
     def generate(self, payload: Payload, ctx: InteractContext) -> dict:
         text = payload.get("text", "").strip()

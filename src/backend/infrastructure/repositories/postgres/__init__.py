@@ -11,8 +11,9 @@ from backend.infrastructure.repositories.postgres.permission_repo import Permiss
 from backend.infrastructure.repositories.postgres.registration_repo import RegistrationRepo
 from backend.infrastructure.repositories.postgres.run_log_repo import RunLogRepo
 from backend.infrastructure.repositories.postgres.user_repo import UserRepo
+from backend.infrastructure.repositories.postgres.watch_repo import WatchRepo
 
 
 class DbGateway(KnowledgeRepo, EnvironmentRepo, UserRepo, MessageRepo, RunLogRepo, PermissionRepo, GoalRepo,
-                RegistrationRepo):
+                RegistrationRepo, WatchRepo):
     pass

@@ -19,10 +19,13 @@ async def _goal_monitor_loop():
     from backend.brain.agent_executor import AgentTaskExecutor  # noqa: PLC0415
     from backend.brain.react import conversation_handler  # noqa: PLC0415
     from backend.commands.goal_monitor import GoalMonitor  # noqa: PLC0415
+    from backend.commands.knowledge_watch import KnowledgeWatch  # noqa: PLC0415
+    from backend.wiring import create_query_gateways  # noqa: PLC0415
 
     conv_fn = conversation_handler(llm, db, retriever)
     executor = AgentTaskExecutor(conv_fn)
     monitor = GoalMonitor(db, llm, agent_executor=executor)
+    watch = KnowledgeWatch(db, llm, create_query_gateways)
     while True:
         await asyncio.sleep(GOAL_MONITOR_INTERVAL)
         try:
@@ -30,6 +33,12 @@ async def _goal_monitor_loop():
             logger.info("GoalMonitor: %s", result)
         except Exception:
             logger.exception("GoalMonitor failed")
+        try:
+            found = await asyncio.get_event_loop().run_in_executor(None, watch.run_if_due)
+            if found:
+                logger.info("KnowledgeWatch: %s", found)
+        except Exception:
+            logger.exception("KnowledgeWatch failed")
 
 
 @asynccontextmanager

@@ -103,6 +103,9 @@ def _positive_seconds(name: str, default: float) -> float:
 
 EMBEDDING_TIMEOUT_SECONDS = _positive_seconds("EMBEDDING_TIMEOUT_SECONDS", 5)
 
+# --- Knowledge watch: entries with prices or dates older than this are reported for review ---
+STALE_KNOWLEDGE_MONTHS = int(os.getenv("STALE_KNOWLEDGE_MONTHS", "6"))
+
 # --- Database ---
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent_dev_pass@db:5432/republic_agent")
 

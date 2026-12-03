@@ -91,13 +91,14 @@ class KnowledgeRetriever:
               expires_at=None,
               visibility: str = "public",
               environment_id: str | None = None,
-              source_type: str = "") -> str:
+              source_type: str = "",
+              replace_duplicate: bool = True) -> str:
         embedding = embed_for_write(self._embed, text)
         by_url = self._db.find_by_source_url(source_url) if source_url else None
         if by_url:
             self._db.update_knowledge_entry(by_url["id"], text, embedding)
             return by_url["id"]
-        duplicate_id = self._db.find_duplicate(
+        duplicate_id = replace_duplicate and self._db.find_duplicate(
             embedding, domain=domain, visibility=visibility,
             user_id=user_id, environment_id=environment_id,
         )

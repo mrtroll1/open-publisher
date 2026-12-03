@@ -13,7 +13,7 @@ from telegram_bot.bot_helpers import bot, get_admin_ids
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["checkpoint_callback", "goal_notification_task"]
+__all__ = ["checkpoint_callback", "goal_notification_task", "schema_callback"]
 
 _FORMATS = {
     "task_triggered": "⚡ Задача активирована: {task_title}\nПричина: {reason}",
@@ -70,6 +70,24 @@ async def checkpoint_callback(callback) -> None:
     await callback.answer()
 
 
+async def schema_callback(callback) -> None:
+    """«Сохранить описание <база>» under a knowledge watch message."""
+    snapshot_id = (callback.data or "").removeprefix("schema:save:")
+    result = await backend_client.interact("schema_describe", payload={"snapshot_id": snapshot_id})
+    messages = result.get("messages", [])
+    await callback.message.answer(messages[0]["text"] if messages else "Готово")
+    await callback.answer()
+
+
+def _markup(keyboard: list[list[dict]]) -> InlineKeyboardMarkup | None:
+    if not keyboard:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=btn["text"], callback_data=btn["callback_data"]) for btn in row]
+        for row in keyboard
+    ])
+
+
 async def goal_notification_task() -> None:
     """Background task: poll for goal notifications, send to admin."""
     admin_ids = get_admin_ids()
@@ -83,14 +101,13 @@ async def goal_notification_task() -> None:
         try:
             items = await backend_client.get_pending_notifications()
             for n in items:
+                payload = n.get("payload", {})
                 if n.get("type") == "checkpoint_ready":
-                    text, keyboard = _format_checkpoint(n.get("payload", {}))
-                    markup = InlineKeyboardMarkup(inline_keyboard=[
-                        [InlineKeyboardButton(text=btn["text"], callback_data=btn["callback_data"])
-                         for btn in row]
-                        for row in keyboard
-                    ])
-                    await bot.send_message(admin_id, text, reply_markup=markup)
+                    text, keyboard = _format_checkpoint(payload)
+                    await bot.send_message(admin_id, text, reply_markup=_markup(keyboard))
+                elif n.get("type") == "knowledge_watch":
+                    keyboard = [[button] for button in payload.get("buttons", [])]
+                    await bot.send_message(admin_id, payload["text"], reply_markup=_markup(keyboard))
                 else:
                     text = _format_notification(n)
                     await bot.send_message(admin_id, text)

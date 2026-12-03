@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from backend.brain.prompt_loader import load_template
 from backend.brain.react import ReactLoop
 from backend.brain.tool import Tool, ToolContext
+from backend.infrastructure import llm_journal
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.query_gateway import check_write
 from backend.infrastructure.memory.prices import subscription_prices
@@ -62,12 +63,16 @@ class SupportAgent:
     def run(self, request: str) -> SupportCase:
         case = SupportCase()
         step = iter(range(1000))
+
+        def log(type: str, content: dict) -> None:
+            self._db.log_run_step(case.run_id, next(step), type, content)
+
         loop = ReactLoop(
             self._llm, self._system_prompt(), self._tools(case), ToolContext(env={}, user={}),
-            log=lambda type, content: self._db.log_run_step(case.run_id, next(step), type, content),
-            stop=lambda: case.submitted, max_steps=MAX_STEPS, max_failures=MAX_TOOL_FAILURES,
+            log=log, stop=lambda: case.submitted, max_steps=MAX_STEPS, max_failures=MAX_TOOL_FAILURES,
         )
-        text, _ = loop.run(request)
+        with llm_journal.attributed_to(log):
+            text, _ = loop.run(request)
         if not case.submitted:
             case.findings = text or "Агент не довёл разбор до конца."
         return case

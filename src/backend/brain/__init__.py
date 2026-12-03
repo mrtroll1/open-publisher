@@ -6,6 +6,7 @@ from typing import Any
 from backend.brain.authorizer import Authorizer
 from backend.brain.router import Router
 from backend.brain.tool import TOOLS
+from backend.infrastructure.gateways.claude_gateway import LlmError
 
 # republic.ru как ссылка (со схемой, www или путём) — старый домен, он не открывается.
 # Простое упоминание «republic.ru» остаётся: это может быть рассказ о старом адресе.
@@ -40,6 +41,14 @@ def current_links(result: Any) -> Any:
     return result
 
 
+def _explained(error: LlmError) -> dict:
+    """No balance, rate limit, outage, refusal: the person gets a plain explanation, not a stack trace.
+
+    `error` tells the bot this is not the assistant's answer: it is shown, but kept out of the chat history.
+    """
+    return {"reply": error.user_message, "error": True}
+
+
 class Brain:
     def __init__(self, authorizer: Authorizer, router: Router,
                  conversation_fn=None):
@@ -48,6 +57,12 @@ class Brain:
         self._conversation_fn = conversation_fn
 
     def process(self, input: str, environment_id: str, user_id: str, **kwargs) -> Any:
+        try:
+            return self._process(input, environment_id, user_id, **kwargs)
+        except LlmError as e:
+            return _explained(e)
+
+    def _process(self, input: str, environment_id: str, user_id: str, **kwargs) -> Any:
         progress = kwargs.get("progress")
         if progress:
             progress.emit("authorize", "Авторизация")
@@ -70,4 +85,7 @@ class Brain:
     def process_command(self, command: str, args: str, environment_id: str, user_id: str) -> Any:
         auth = self.authorizer.authorize(environment_id, user_id)
         tool = TOOLS[command]
-        return current_links(tool.execute({tool.nl_param: args}, auth.ctx))
+        try:
+            return current_links(tool.execute({tool.nl_param: args}, auth.ctx))
+        except LlmError as e:
+            return _explained(e)

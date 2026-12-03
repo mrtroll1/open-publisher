@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.brain.context import build_system_prompt
+from backend.brain.context import build_turn_context
 from backend.brain.prompt_loader import load_template
 from backend.brain.react import ReactLoop
 from backend.brain.tool import ToolContext
@@ -362,7 +362,7 @@ def test_migration_shows_describe_schema_to_those_who_see_a_sql_tool():
 def test_system_prompt_time_is_moscow():
     now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
 
-    first_line = build_system_prompt({}, "", "", "").split("\n")[0]
+    first_line = build_turn_context("", "").split("\n")[0]  # the clock lives in the per-turn system block
 
     assert first_line.endswith("(Europe/Moscow)")
     assert now.strftime("%Y-%m-%d %H:") in first_line or now.minute == 0

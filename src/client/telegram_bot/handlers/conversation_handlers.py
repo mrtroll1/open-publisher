@@ -10,7 +10,14 @@ from aiogram.fsm.context import FSMContext
 from telegram_bot import backend_client, commands, replies
 from telegram_bot.bot_helpers import is_admin
 from telegram_bot.commands import ADMIN, Command
-from telegram_bot.handler_utils import ThinkingMessage, _kedit_pending, _save_turn, _send, _send_html
+from telegram_bot.handler_utils import (
+    ThinkingMessage,
+    _kedit_pending,
+    _save_turn,
+    _send,
+    _send_html,
+    is_failure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +69,8 @@ async def _handle_nl_reply(message: types.Message, state: FSMContext) -> bool:
         meta = {"command": "nl_reply"}
         if run_id:
             meta["run_id"] = run_id
-        await _save_turn(message, sent, message.text, answer, meta, parent_id=parent_id)
+        await _save_turn(message, sent, message.text, answer, meta, parent_id=parent_id,
+                         failed=is_failure(result))
         return True
     except Exception:
         if thinking:
@@ -110,7 +118,7 @@ async def _send_nl_reply(
         meta = {"command": "nl_rag"}
         if result.get("run_id"):
             meta["run_id"] = result["run_id"]
-        await _save_turn(message, sent, text, result["reply"], meta)
+        await _save_turn(message, sent, text, result["reply"], meta, failed=is_failure(result))
     except Exception:
         logger.exception("Failed to send NL reply")
         await message.answer("Не удалось ответить.")

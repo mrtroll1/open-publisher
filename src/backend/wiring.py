@@ -66,6 +66,7 @@ from backend.config import (
     REPUBLIC_SSH_KEY_PATH,
     REPUBLIC_SSH_USER,
 )
+from backend.infrastructure import llm_journal
 from backend.infrastructure.gateways.airtable_gateway import AirtableGateway
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.gateways.cloudflare_gateway import CloudflareGateway
@@ -188,6 +189,7 @@ class BrainComponents:
 
 def _create_infrastructure(redefine_gw) -> tuple[DbGateway, ClaudeGateway, EmbeddingGateway, KnowledgeRetriever, MemoryService]:
     db = create_db()
+    llm_journal.connect(db)  # from here on every Claude call is counted in run_logs
     llm = ClaudeGateway()
     embed = EmbeddingGateway()
     retriever = KnowledgeRetriever(db=db, embed=embed, redefine=redefine_gw)

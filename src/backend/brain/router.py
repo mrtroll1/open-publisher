@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from backend.brain.base_genai import BaseGenAI
+from backend.brain.prompt_loader import load_template
 from backend.brain.tool import Tool
+from backend.config import CLAUDE_EFFORT_ROUTER
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 
 
@@ -56,6 +58,19 @@ def _tool_args(tool: Tool, text: str, classified: object) -> dict | None:
     return args
 
 
+def _schema(tools: list[Tool]) -> dict:
+    """Shape of the classifier's answer: one of the offered commands, arguments only of the declared kinds."""
+    args = {
+        name: {"type": spec.get("type", "string")}
+        for tool in tools if not _takes_text(tool)
+        for name, spec in _properties(tool).items()
+    }
+    properties: dict = {"command": {"type": "string", "enum": [*(t.name for t in tools), "conversation"]}}
+    if args:
+        properties["args"] = {"type": "object", "properties": args, "additionalProperties": False}
+    return {"type": "object", "properties": properties, "required": ["command"], "additionalProperties": False}
+
+
 class Router(BaseGenAI):
     def __init__(self, llm: ClaudeGateway):
         super().__init__(llm)
@@ -74,6 +89,10 @@ class Router(BaseGenAI):
         if args is None:
             return None
         return Route(tool, args)
+
+    def run(self, input: str, context: dict, *, _depth: int = 0) -> dict:
+        prompt = load_template(self._pick_template(input, context), self._build_context(input, context))
+        return self._llm.call(prompt, self._model, schema=_schema(context["tools"]), effort=CLAUDE_EFFORT_ROUTER)
 
     def _pick_template(self, _input: str, _context: dict) -> str:
         return "chat/classify-command.md"

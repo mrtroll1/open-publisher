@@ -48,10 +48,13 @@ _DM_ROLE_CONTEXT = {
 }
 
 
-def build_system_prompt(env: dict, user_context: str, knowledge: str,  # noqa: PLR0913
-                        goals_summary: str = "", capabilities: str = "", *, agent_db: bool = False) -> str:
-    parts = [now_line()]
-    parts.extend(line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS)
+def build_system_prompt(env: dict, capabilities: str = "", *, agent_db: bool = False) -> str:
+    """Who the assistant is and the rules of this chat: the cached block of the system prompt.
+
+    Nothing here may change from one turn to the next: Claude's prompt cache is a byte-for-byte
+    prefix match. What does change goes to `build_turn_context`.
+    """
+    parts = [line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS]
     if agent_db:
         parts.append(_AGENT_DB_HINT)
     env_context = env.get("system_context", "")
@@ -59,6 +62,15 @@ def build_system_prompt(env: dict, user_context: str, knowledge: str,  # noqa: P
         env_context = _DM_ROLE_CONTEXT.get(env.get("role", ""), "")
     parts.append(_optional_section("Окружение", env_context))
     parts.append(_optional_section("Что умеет бот", capabilities))
+    return "\n".join(p for p in parts if p)
+
+
+def build_turn_context(user_context: str, knowledge: str, goals_summary: str = "") -> str:
+    """What is true for this turn only: the time, who is asking, retrieved knowledge, goals.
+
+    The second block of the system prompt, after the cache breakpoint.
+    """
+    parts = [now_line()]
     parts.append(_optional_section("О собеседнике", user_context))
     parts.append(_optional_section("Контекст", knowledge))
     parts.append(_optional_section("Мои цели и задачи", goals_summary))

@@ -84,6 +84,29 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL_FAST = os.getenv("CLAUDE_MODEL_FAST", "")
 CLAUDE_MODEL_SMART = os.getenv("CLAUDE_MODEL_SMART", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# Thinking depth and token spend per call (low | medium | high | xhigh | max); empty = the model's default.
+CLAUDE_EFFORT_ROUTER = os.getenv("CLAUDE_EFFORT_ROUTER", "low")
+CLAUDE_EFFORT_REACT = os.getenv("CLAUDE_EFFORT_REACT", "medium")
+
+# --- LLM spend: weekly summary and alerts to the admin ---
+# USD per million tokens (input, output, cache read), by model id prefix; the first matching prefix wins.
+# Cache reads are priced per model: from 0.025 of the input price (Fable 5.1/5.2) to 0.1 of it.
+# A model missing here is reported in tokens only.
+LLM_PRICES_USD_PER_MTOK: dict[str, tuple[float, float, float]] = {
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "claude-haiku-4-5": (1.00, 5.00, 0.10),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-sonnet-5": (2.00, 10.00, 0.20),
+    "claude-sonnet-4-6": (3.00, 15.00, 0.30),
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-opus-5": (5.00, 25.00, 0.50),
+    "claude-opus-4": (5.00, 25.00, 0.50),
+    "claude-fable-5-2": (8.00, 40.00, 0.20),
+    "claude-fable-5-1": (10.00, 50.00, 0.25),
+    "claude-fable-5": (10.00, 50.00, 1.00),
+}
+LLM_WEEKLY_SPEND_ALERT_USD = float(os.getenv("LLM_WEEKLY_SPEND_ALERT_USD", "50"))  # over the last 7 days
+LLM_ALERT_INTERVAL_MINUTES = int(os.getenv("LLM_ALERT_INTERVAL_MINUTES", "60"))  # one kind of API failure, not more often
 
 
 def _positive_seconds(name: str, default: float) -> float:

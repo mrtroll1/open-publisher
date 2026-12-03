@@ -101,7 +101,7 @@ def test_churn_is_failed_monthly_charges_over_all_attempts():
 
 def test_tool_says_what_it_cannot_do_and_takes_over_from_raw_sql():
     tool = make_subscribers_tool(FakeGateway())
-    redefine_db = next(t for t in make_query_db_tools({"redefine_db": None}) if t.name == "redefine_db")
+    redefine_db = next(t for t in make_query_db_tools({"redefine_db": None}, None) if t.name == "redefine_db")
 
     assert tool.conversational and not tool.nl_routable
     assert "по изданиям, авторам и статьям здесь не посчитать" in tool.description

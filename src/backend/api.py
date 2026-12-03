@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import queue
@@ -14,6 +15,7 @@ from backend.brain import capabilities
 from backend.brain.tool import TOOLS, ToolContext
 from backend.commands.env_summarize import EnvSummarize
 from backend.commands.scrape_channels import ScrapeChannels
+from backend.infrastructure.gateways.transcription_gateway import TranscriptionGateway
 from backend.interact import handle
 from backend.models import InboxCategory, PendingItem, ProgressEmitter, ProgressEvent
 from backend.wiring import create_brain
@@ -208,6 +210,10 @@ class StoreFeedbackRequest(BaseModel):
     text: str
     domain: str
 
+class TranscribeRequest(BaseModel):
+    audio_b64: str
+    mime_type: str
+
 
 # --- Brain endpoints ---
 
@@ -231,6 +237,12 @@ def process_stream(req: ProcessRequest):
 def command(req: CommandRequest) -> BrainResponse:
     result = brain.process_command(req.command, req.args, req.environment_id, req.user_id)
     return BrainResponse(result=result)
+
+
+@app.post("/transcribe")
+def transcribe(req: TranscribeRequest) -> BrainResponse:
+    """Speech to text for a voice message."""
+    return BrainResponse(result=TranscriptionGateway().transcribe(base64.b64decode(req.audio_b64), req.mime_type))
 
 
 @app.get("/capabilities")

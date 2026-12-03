@@ -5,16 +5,13 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from backend.brain import capabilities
 from backend.brain.authorizer import AuthContext
-from backend.brain.context import (
-    build_conversation_context,
-    build_system_prompt,
-    tool_declarations,
-)
+from backend.brain.context import build_system_prompt, tool_declarations
+from backend.brain.history import alternate, load_history
 from backend.brain.tool import Tool, ToolContext
 from backend.config import CLAUDE_MODEL_SMART
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
@@ -64,8 +61,12 @@ def _execute_tool_calls(tool_calls, tools_by_name, auth_ctx, failed_tools, _log)
     return results
 
 
-def _has_repeated_failures(failed_tools, limit: int = 2) -> bool:
-    return any(c >= limit for c in failed_tools.values())
+def _over_limit(failed_tools, tools_by_name, limit: int) -> dict[str, int]:
+    """Tools that failed as often as they are allowed to: their own max_failures, else the loop's."""
+    return {
+        name: count for name, count in failed_tools.items()
+        if count >= (getattr(tools_by_name.get(name), "max_failures", None) or limit)
+    }
 
 
 def conversation_handler(
@@ -83,7 +84,7 @@ def conversation_handler(
         commands = kwargs.get("commands", "")  # пусто у автономных задач: там нет собеседника
         system_prompt = build_system_prompt(
             auth.ctx.env, ctx.user_context, ctx.knowledge,
-            ctx.history, goals_summary=ctx.goals_summary,
+            goals_summary=ctx.goals_summary,
             capabilities=capabilities.for_prompt(auth.tools, commands) if commands else "",
         )
         conv_tools = [t for t in auth.tools if t.conversational]
@@ -92,10 +93,9 @@ def conversation_handler(
             "environment": auth.ctx.env.get("name", ""),
             "tools": [t.name for t in conv_tools],
             "has_history": bool(ctx.history),
+            "history": {"messages": len(ctx.history), "from_reply": ctx.parent_id is not None},
             "knowledge": ctx.retrieved,
         })
-        if not conv_tools:
-            return ctx.single_llm_call(system_prompt)
         return ctx.react_loop(system_prompt, conv_tools)
 
     return handle
@@ -116,7 +116,7 @@ class _ConversationContext:
         self.reply_to_text = kwargs.get("reply_to_text", "")
         self.run_id = str(uuid.uuid4())
         self._step = 0
-        self.history = ""
+        self.history: list[dict] = []
         self.parent_id = None
         self.user_context = ""
         self.knowledge = ""
@@ -137,9 +137,9 @@ class _ConversationContext:
 
     def load_history(self):
         self._emit("context", "Загружаю контекст")
-        if self.chat_id and self.reply_to_message_id:
-            self.history, self.parent_id = build_conversation_context(
-                self.chat_id, self.reply_to_message_id, self.reply_to_text, self.db,
+        if self.chat_id:
+            self.history, self.parent_id = load_history(
+                self.db, self.chat_id, self.reply_to_message_id, self.reply_to_text,
             )
 
     def load_knowledge(self):
@@ -164,15 +164,9 @@ class _ConversationContext:
         if self.auth.role == "admin":
             self.goals_summary = self.db.get_active_goals_summary()
 
-    def single_llm_call(self, system_prompt: str) -> dict:
-        self._emit("llm", "Генерирую ответ")
-        prompt = system_prompt + f"\n\n## Сообщение\n{self.input}\n\nВерни JSON: {{\"reply\": \"<ответ>\"}}"
-        result = self.llm.call(prompt, CLAUDE_MODEL_SMART)
-        reply = result.get("reply") or result.get("raw_parsed") or "Не удалось сформировать ответ."
-        return self._reply(reply)
-
     def react_loop(self, system_prompt: str, conv_tools: list[Tool]) -> dict:
-        loop = ReactLoop(self.llm, system_prompt, conv_tools, self.auth.ctx, log=self.log, emit=self._emit)
+        loop = ReactLoop(self.llm, system_prompt, conv_tools, self.auth.ctx,
+                         log=self.log, emit=self._emit, history=self.history)
         text, exhausted = loop.run(self.input)
         fallback = "Превышен лимит шагов." if exhausted else "Не удалось сформировать ответ."
         return self._reply(text or fallback)
@@ -195,17 +189,19 @@ class ReactLoop:
     max_steps: int = MAX_TOOL_STEPS
     max_failures: int = 2  # per tool, before the loop gives up
     model: str = CLAUDE_MODEL_SMART
+    history: list[dict] = field(default_factory=list)  # earlier turns, as Claude messages
 
     def run(self, user_input: str) -> tuple[str | None, bool]:
         """Returns (final text, exhausted). exhausted = ended without a text answer from the model."""
         declarations = tool_declarations(self.tools)
         tools_by_name = {t.name: t for t in self.tools}
 
+        messages = alternate([*self.history, self.llm.user_message(user_input)])
         self.emit("llm", "Думаю...")
         text, tool_calls, resp_content = self.llm.call_with_tools(
-            self.system_prompt, user_input, declarations, model=self.model,
+            self.system_prompt, messages, declarations, model=self.model,
         )
-        turn_history = self._init_turn_history(user_input, resp_content)
+        turn_history = [*messages, resp_content] if resp_content else messages
         failed_tools: dict[str, int] = {}
 
         for iteration in range(self.max_steps):
@@ -217,8 +213,9 @@ class ReactLoop:
 
             if self.stop():
                 return text, False
-            if _has_repeated_failures(failed_tools, self.max_failures):
-                self._log_repeated_failures(failed_tools)
+            over_limit = _over_limit(failed_tools, tools_by_name, self.max_failures)
+            if over_limit:
+                self._log_repeated_failures(over_limit)
                 break
 
             text, tool_calls, resp_content = self._continue_loop(
@@ -227,12 +224,6 @@ class ReactLoop:
             self._append_turn(turn_history, results, resp_content)
 
         return text, True
-
-    def _init_turn_history(self, user_input, resp_content):
-        history = [self.llm.user_message(user_input)]
-        if resp_content:
-            history.append(resp_content)
-        return history
 
     def _continue_loop(self, turn_history, results, declarations, iteration):
         self.emit("llm", f"Думаю... (шаг {iteration + 2})")
@@ -253,6 +244,6 @@ class ReactLoop:
             turn_history.append(resp_content)
 
     def _log_repeated_failures(self, failed_tools):
-        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items() if c >= self.max_failures)
+        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items())
         logger.warning("Breaking ReAct loop — repeated tool failures: %s", errors)
         self.log("loop_break", {"reason": "repeated failures", "details": errors})

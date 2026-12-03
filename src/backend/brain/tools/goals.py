@@ -8,8 +8,12 @@ from backend.brain.tool import Tool, ToolContext
 logger = logging.getLogger(__name__)
 
 
+_GOAL_STATUSES = ("active", "paused", "done", "abandoned")
+
+
 def _list(db, _llm, args: dict) -> dict:
-    goals = db.list_goals(status=args.get("status"))
+    status = args.get("status")
+    goals = db.list_goals(status=status if status in _GOAL_STATUSES else None)
     return {"goals": goals}
 
 
@@ -141,6 +145,20 @@ _ACTIONS = {
 }
 
 
+def _format(result: dict) -> str:
+    """Text for the user when the router runs a read-only action directly."""
+    if "error" in result:
+        return result["error"]
+    if not result["goals"]:
+        return "Целей нет"
+    return "\n".join(_goal_line(g) for g in result["goals"])
+
+
+def _goal_line(goal: dict) -> str:
+    deadline = f", до {goal['deadline']:%Y-%m-%d}" if goal.get("deadline") else ""
+    return f"• {goal['title']} — {goal['status']}, приоритет {goal['priority']}{deadline}"
+
+
 def make_goals_tool(db, llm) -> Tool:
     def fn(args: dict, _ctx: ToolContext) -> dict:
         action = args.get("action", "list")
@@ -166,7 +184,7 @@ def make_goals_tool(db, llm) -> Tool:
                 "task_id": {"type": "string", "description": "UUID задачи (для update)"},
                 "priority": {"type": "integer", "description": "1-5, 1=высший"},
                 "deadline": {"type": "string", "description": "YYYY-MM-DD"},
-                "status": {"type": "string", "description": "Новый статус"},
+                "status": {"type": "string", "description": "Статус цели: active, paused, done, abandoned (для list — фильтр, для update — новый статус)"},
                 "note": {"type": "string", "description": "Текст прогресса"},
             },
             "required": ["action"],
@@ -177,4 +195,6 @@ def make_goals_tool(db, llm) -> Tool:
         examples=["какие у меня цели?", "создай цель", "разбей цель на задачи", "статус цели"],
         nl_routable=True,
         conversational=True,
+        nl_actions=frozenset({"list"}),
+        nl_format=_format,
     )

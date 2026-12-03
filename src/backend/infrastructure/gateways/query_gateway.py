@@ -14,6 +14,57 @@ _SELECT_RE = re.compile(r"^\s*(SELECT|WITH)\b", re.IGNORECASE)
 _WRITE_RE = re.compile(r"^\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 
 
+def check_select(sql: str) -> None:
+    """A read is exactly one SELECT/WITH statement.
+
+    Any ';' but a trailing one is refused, also inside a string literal: a second statement
+    would run with the first, and wrapped in a subquery it could close the bracket and escape.
+    """
+    if not _SELECT_RE.match(sql):
+        raise ValueError("Only SELECT queries are allowed")
+    if ";" in sql.rstrip().rstrip(";"):
+        raise ValueError("Only one statement is allowed: no ';' inside the query, not even in a string (use chr(59))")
+
+
+def select_limited(gateway, sql: str, max_rows: int) -> tuple[list[dict], bool]:
+    """Run a SELECT and return (at most max_rows rows, whether there were more).
+
+    The query runs as a subquery, so its own LIMIT, ORDER BY and aggregates are untouched,
+    while the database never sends more than max_rows + 1 rows.
+    """
+    check_select(sql)
+    inner = sql.strip().rstrip(";").rstrip()
+    rows = gateway.execute(f"SELECT * FROM (\n{inner}\n) AS limited LIMIT {max_rows + 1}")
+    return rows[:max_rows], len(rows) > max_rows
+
+
+_COLUMNS_SQL = """
+SELECT table_name, column_name,
+       CASE WHEN data_type IN ('ARRAY', 'USER-DEFINED') THEN udt_name ELSE data_type END AS type,
+       is_nullable = 'YES' AS nullable
+FROM information_schema.columns
+WHERE table_schema = ANY (current_schemas(false)){table_filter}
+ORDER BY table_name, ordinal_position
+"""
+
+
+def describe_schema(gateway, table: str | None = None) -> dict[str, list[dict]]:
+    """Tables and views of the database as {table: [{"column", "type", "nullable"}]}.
+
+    With `table` — that table only ({} if there is none). Read from information_schema.
+    """
+    if table:
+        rows = gateway.execute(_COLUMNS_SQL.format(table_filter=" AND table_name = %s"), (table,))
+    else:
+        rows = gateway.execute(_COLUMNS_SQL.format(table_filter=""))
+    schema: dict[str, list[dict]] = {}
+    for row in rows:
+        schema.setdefault(row["table_name"], []).append(
+            {"column": row["column_name"], "type": row["type"], "nullable": row["nullable"]},
+        )
+    return schema
+
+
 def check_write(sql: str) -> None:
     """A write is exactly one INSERT/UPDATE/DELETE statement."""
     if not _WRITE_RE.match(sql) or ";" in sql.strip().rstrip(";"):
@@ -39,8 +90,7 @@ class LocalQueryGateway:
         self._conn.autocommit = True
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict]:
-        if not _SELECT_RE.match(sql):
-            raise ValueError("Only SELECT queries are allowed")
+        check_select(sql)
         self._ensure_conn()
         try:
             with self._conn.cursor() as cur:
@@ -123,8 +173,7 @@ class QueryGateway:
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict]:
         """Run a SELECT query and return rows as dicts. Rejects non-SELECT."""
-        if not _SELECT_RE.match(sql):
-            raise ValueError("Only SELECT queries are allowed")
+        check_select(sql)
         self._ensure_conn()
         try:
             with self._conn.cursor() as cur:

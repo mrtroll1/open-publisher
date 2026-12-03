@@ -20,7 +20,7 @@ _REQUIRED = {
 for k, v in _REQUIRED.items():
     os.environ.setdefault(k, v)
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -58,6 +58,9 @@ class FakeDb:
 
     def get_reply_chain(self, msg_id, depth=20):
         return []
+
+    def get_recent(self, chat_id, limit):
+        return [m for m in self.messages if m["chat_id"] == chat_id][-limit:]
 
     # ── Goals ──
 
@@ -212,6 +215,7 @@ class FakeLLM:
     def __init__(self):
         self._responses: list = []
         self._tool_responses: list = []
+        self.sent_messages: list[list[dict]] = []  # what each call_with_tools received
 
     def enqueue(self, response: dict):
         self._responses.append(response)
@@ -225,7 +229,8 @@ class FakeLLM:
             return self._responses.pop(0)
         return {"reply": "default fake reply"}
 
-    def call_with_tools(self, system_prompt, user_input, declarations, model=""):
+    def call_with_tools(self, system_prompt, messages, declarations, model=""):
+        self.sent_messages.append(messages)
         if self._tool_responses:
             text, tool_calls = self._tool_responses.pop(0)
             return text, tool_calls, MagicMock() if tool_calls else None
@@ -295,6 +300,13 @@ def _clean_tool_registry():
     yield
     TOOLS.clear()
     TOOLS.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def registration_db():
+    """Contractor handlers log registration steps to Postgres — never the real one in tests."""
+    with patch("backend.interact.contractor.DbGateway") as db_cls:
+        yield db_cls.return_value
 
 
 @pytest.fixture

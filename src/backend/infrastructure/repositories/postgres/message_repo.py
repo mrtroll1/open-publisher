@@ -87,15 +87,16 @@ class MessageRepo(BasePostgresRepo):
         chain.reverse()
         return chain
 
-    def get_recent(self, chat_id: int, hours: int = 24) -> list[dict]:
+    def get_recent(self, chat_id: int, limit: int) -> list[dict]:
+        """The chat's last `limit` dialogue messages, oldest first."""
         with self._cursor() as cur:
             cur.execute(
                 f"""SELECT {', '.join(_MSG_COLS)} FROM messages
-                    WHERE chat_id = %s AND created_at >= NOW() - %s * INTERVAL '1 hour'
-                    ORDER BY created_at""",
-                (chat_id, hours),
+                    WHERE chat_id = %s AND type IN ('user', 'assistant')
+                    ORDER BY created_at DESC LIMIT %s""",
+                (chat_id, limit),
             )
-            return [_row_to_dict(row) for row in cur.fetchall()]
+            return [_row_to_dict(row) for row in cur.fetchall()][::-1]
 
     def update_metadata(self, message_id: str, updates: dict) -> bool:
         with self._cursor() as cur:

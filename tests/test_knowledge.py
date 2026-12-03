@@ -4,11 +4,19 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from conftest import FakeDb, make_tool
 from test_conversation import _make_auth, _make_handler
 
+from backend import config
 from backend.brain.dynamic.classify_teaching import ClassifyTeaching
+from backend.brain.dynamic.tech_support import TechSupport
+from backend.brain.tool import ToolContext
+from backend.brain.tools.search import make_search_tool
 from backend.brain.tools.teach import make_teach_tool
+from backend.infrastructure.gateways import embedding_gateway
+from backend.infrastructure.gateways.embedding_gateway import MemoryUnavailableError
+from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.prices import subscription_prices
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres.knowledge_repo import KnowledgeRepo, clean_domain
@@ -390,3 +398,179 @@ def test_product_knowledge_does_not_present_apps_as_a_way_to_subscribe():
     assert "Мобильных приложений Republic (iOS, Android) сейчас нет" in migration
     assert "в iOS-приложении (" not in migration and "In-App Purchase" not in migration
     assert "мобильных приложений нет" in prompt
+
+
+# ── Embedding service is down (REP-93) ───────────────────────────────
+
+
+class BrokenEmbed:
+    def embed_one(self, text: str) -> list[float]:
+        raise RuntimeError("402 payment required")
+
+
+def _retriever_without_embeddings():
+    db = MagicMock()
+    db.get_user.return_value = None
+    db.get_knowledge_by_tier.return_value = [{"title": "", "content": "Republic — медиа"}]
+    db.get_visible_meta.return_value = []
+    db.get_domain_context.return_value = [{"title": "", "content": "Отвечай вежливо"}]
+    return KnowledgeRetriever(db=db, embed=BrokenEmbed()), db
+
+
+def test_bot_still_answers_when_embeddings_are_down(fake_llm, caplog):
+    retriever, db = _retriever_without_embeddings()
+    fake_llm.enqueue_tool_response("ответ без памяти", None)
+    handle = _make_handler(fake_llm, retriever=retriever)
+
+    with caplog.at_level("WARNING"):
+        result = handle("сколько стоит подписка?", _make_auth(tools=[]))
+
+    assert result["reply"] == "ответ без памяти"
+    db.search_knowledge.assert_not_called()
+    assert "Embeddings unavailable" in caplog.text
+    assert "402 payment required" in caplog.text
+
+
+def test_search_without_embeddings_is_empty_and_core_knowledge_stays():
+    retriever, _ = _retriever_without_embeddings()
+
+    assert retriever.search("вопрос") == []
+    assert retriever.retrieve("вопрос", domain="tech_support", limit=5) == ""
+    assert "Republic — медиа" in retriever.get_context()
+
+
+def test_tech_support_drafts_reply_from_domain_knowledge_without_vector_search(fake_llm):
+    retriever, db = _retriever_without_embeddings()
+    fake_llm.enqueue({"reply": "Здравствуйте!", "can_answer": True})
+    support = TechSupport(fake_llm, retriever, MagicMock(), user_lookup=MagicMock())
+
+    draft = support._draft_reply("не могу войти", "", "")
+
+    assert draft["reply"] == "Здравствуйте!"
+    db.get_domain_context.assert_called_once_with("tech_support")
+    db.search_knowledge.assert_not_called()
+
+
+def test_recall_without_embeddings_says_search_is_unavailable():
+    memory = MemoryService(db=MagicMock(), embed=BrokenEmbed())
+
+    with pytest.raises(MemoryUnavailableError, match="Поиск по памяти временно недоступен"):
+        memory.recall("вопрос")
+
+
+def test_search_tool_warns_the_model_instead_of_plain_empty_results():
+    retriever, _ = _retriever_without_embeddings()
+    ctx = ToolContext(env={"name": "test"}, user={"id": "u1", "role": "admin"})
+
+    result = make_search_tool(retriever).fn({"query": "вопрос"}, ctx)
+
+    assert result["results"] == ""
+    assert "Поиск по памяти временно недоступен" in result["warning"]
+
+
+def test_search_tool_has_no_warning_when_search_ran_and_found_nothing():
+    retriever, db = _retriever()
+    db.search_knowledge.return_value = []
+    ctx = ToolContext(env={"name": "test"}, user={"id": "u1", "role": "admin"})
+
+    assert make_search_tool(retriever).fn({"query": "вопрос"}, ctx) == {"results": ""}
+
+
+def test_writing_to_memory_without_embeddings_is_refused_explicitly():
+    retriever, db = _retriever_without_embeddings()
+    memory = MemoryService(db=db, embed=BrokenEmbed(), retriever=retriever)
+
+    for write in (
+        lambda: memory.remember("факт", "general"),
+        lambda: memory.teach("факт", "general", "specific"),
+        lambda: memory.update_entry("id-1", "факт"),
+    ):
+        with pytest.raises(MemoryUnavailableError, match="Память временно недоступна"):
+            write()
+    db.save_knowledge_entry.assert_not_called()
+    db.update_knowledge_entry.assert_not_called()
+
+
+def test_teach_tool_says_memory_is_unavailable(fake_llm):
+    retriever, db = _retriever_without_embeddings()
+    db.list_domains.return_value = []
+    fake_llm.enqueue({"content": "Скоро выйдет приложение"})  # extract
+    fake_llm.enqueue({"domain": "general", "tier": "specific"})  # classified without similar examples
+    classifier = ClassifyTeaching(fake_llm, db, BrokenEmbed())
+    memory = MemoryService(db=db, embed=BrokenEmbed(), retriever=retriever)
+    teach = make_teach_tool(classifier, memory, fake_llm)
+
+    result = teach.fn({"text": "запомни: скоро выйдет приложение"}, MagicMock())
+
+    assert "Память временно недоступна" in result["error"]
+    assert result["text"] == result["error"]
+    assert "confirmation" not in result
+
+
+def test_embedding_client_is_created_once_with_timeout(monkeypatch):
+    created = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            created.append(kwargs)
+            self.models = MagicMock()
+            self.models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[0.5])])
+
+    monkeypatch.setattr(embedding_gateway.genai, "Client", FakeClient)
+    gateway = embedding_gateway.EmbeddingGateway(timeout_seconds=7)
+
+    assert gateway.embed_one("a") == [0.5]
+    assert gateway.embed_one("b") == [0.5]
+    assert len(created) == 1
+    assert created[0]["http_options"].timeout == 7000
+
+
+def _gateway_with_failing_service(monkeypatch, pause_seconds):
+    models = MagicMock()
+    models.embed_content.side_effect = RuntimeError("402 payment required")
+    monkeypatch.setattr(embedding_gateway.genai, "Client", lambda **_: MagicMock(models=models))
+    return embedding_gateway.EmbeddingGateway(pause_seconds=pause_seconds), models
+
+
+def test_failed_embedding_service_is_not_called_again_during_the_pause(monkeypatch):
+    gateway, models = _gateway_with_failing_service(monkeypatch, pause_seconds=60)
+
+    with pytest.raises(RuntimeError):
+        gateway.embed_one("a")
+    with pytest.raises(embedding_gateway.EmbeddingPausedError):
+        gateway.embed_one("b")
+
+    assert models.embed_content.call_count == 1
+    assert embedding_gateway.embed_or_none(gateway, "c", "test") is None
+    with pytest.raises(MemoryUnavailableError):
+        embedding_gateway.embed_for_write(gateway, "d")
+    assert models.embed_content.call_count == 1
+
+
+def test_embedding_service_is_tried_again_after_the_pause(monkeypatch):
+    gateway, models = _gateway_with_failing_service(monkeypatch, pause_seconds=0)
+
+    with pytest.raises(RuntimeError):
+        gateway.embed_one("a")
+    models.embed_content.side_effect = None
+    models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[0.5])])
+
+    assert gateway.embed_one("b") == [0.5]
+
+
+@pytest.mark.parametrize("raw", ["0", "-3", "abc", "nan", "inf"])
+def test_bad_embedding_timeout_falls_back_to_default(monkeypatch, caplog, raw):
+    monkeypatch.setenv("EMBEDDING_TIMEOUT_SECONDS", raw)
+
+    with caplog.at_level("WARNING"):
+        assert config._positive_seconds("EMBEDDING_TIMEOUT_SECONDS", 5) == 5
+
+    assert "EMBEDDING_TIMEOUT_SECONDS" in caplog.text
+
+
+def test_embedding_timeout_is_five_seconds_unless_set(monkeypatch):
+    monkeypatch.delenv("EMBEDDING_TIMEOUT_SECONDS", raising=False)
+    assert config._positive_seconds("EMBEDDING_TIMEOUT_SECONDS", 5) == 5
+
+    monkeypatch.setenv("EMBEDDING_TIMEOUT_SECONDS", "2.5")
+    assert config._positive_seconds("EMBEDDING_TIMEOUT_SECONDS", 5) == 2.5

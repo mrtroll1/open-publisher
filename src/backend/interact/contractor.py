@@ -10,6 +10,7 @@ from typing import ClassVar
 from backend.commands.budget.redirect import redirect_in_budget, unredirect_in_budget
 from backend.commands.contractor.create import ContractorFactory
 from backend.commands.contractor.registration import RegistrationParser
+from backend.commands.contractor.validate import SWIFT_NEEDED, needs_swift
 from backend.commands.contractor.validate import soft_warnings as soft_contractor_warnings
 from backend.commands.contractor.validate import validate_fields as validate_contractor_fields
 from backend.commands.invoice.generate import GenerateInvoice
@@ -18,6 +19,7 @@ from backend.commands.invoice.service import DeliveryAction, InvoiceService
 from backend.config import ADMIN_TELEGRAM_TAG, PRODUCT_NAME
 from backend.infrastructure.gateways.drive_gateway import DriveGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
+from backend.infrastructure.repositories.postgres import DbGateway
 from backend.infrastructure.repositories.sheets.contractor_repo import (
     bind_telegram_id,
     change_contractor_type,
@@ -49,6 +51,7 @@ from backend.interact.helpers import (
     respond,
     side_msg,
 )
+from backend.interact.images import UnreadableImageError, images_to_pdf, is_image
 from backend.models import (
     CONTRACTOR_CLASS_BY_TYPE,
     ArticleEntry,
@@ -67,6 +70,7 @@ logger = logging.getLogger(__name__)
 _CONFIRM_WORDS = {"ок", "ok", "да", "верно", "всё верно", "все верно", "подтверждаю"}
 _AMOUNT_RE = re.compile(r"(\d[\d\s]*)([.,]\d{1,2})?\s*(€|eur|евро|₽|руб\.?|рублей|р\.?)?", re.IGNORECASE)
 _QUESTION_RE = re.compile(r"Вопрос от .+ \(id (\d+)\):")
+_WARNING_VALUE_RE = re.compile(r"\s*\(сейчас: .*\)$", re.DOTALL)  # the value a validation warning quotes
 _ASK_ADMIN_ROW = [{"text": f"Передать вопрос {ADMIN_TELEGRAM_TAG}", "data": "ask:admin"}]
 _UPDATE_PROMPT = ("Пришлите сами новые реквизиты в свободной форме — например, "
                   "«IBAN DE00…, BIC XXXXXXXX» или «счёт 4081…, БИК 0445…».\n\n"
@@ -97,11 +101,14 @@ MENU_ACTIONS = (
 
 # Что подрядчик может без команд и кнопок: действие interact → описание для /menu и контекста агента
 SCENARIOS = {
-    "document": "Прислать файл или фото — подписанный PDF сохраню и передам администратору, "
-                "от самозанятого приму как чек",
+    "document": "Прислать файл или фото — подписанный документ (PDF или фото страницы, из фото сам сделаю PDF) "
+                "сохраню и передам администратору, от самозанятого приму как чек",
     "receipt_link": "Самозанятым: прислать ссылку на чек из «Мой налог» — сохраню к счёту",
     "dm_text": "Написать вопрос текстом — сам не отвечаю, но передам администратору",
 }
+
+
+_NOT_SIGNED = "no"  # signed:no — the photo is not a signed document
 
 
 def _is_confirm(text: str) -> bool:
@@ -132,7 +139,8 @@ class ContractorHandlers:
         ContractorType.GLOBAL: (
             "Отправьте ваши данные в свободной форме или по пунктам:\n\n"
             "- Полное имя (латиницей)\n- Адрес\n- Email\n"
-            "- Название банка, IBAN или номер счёта, BIC/SWIFT (если есть)\n\n"
+            "- Название банка, IBAN или номер счёта\n"
+            "- BIC/SWIFT — нужен, только если счёт не в формате IBAN\n\n"
             "Можно одним сообщением — я разберусь."
         ),
     }
@@ -153,6 +161,7 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if contractor:
             return self._menu_response(contractor)
+        self._track(ctx, "name_asked")
         return self._greeting()
 
     def menu(self, _payload: Payload, ctx: InteractContext) -> dict:
@@ -168,7 +177,9 @@ class ContractorHandlers:
         query = payload.get("text", "").strip()
         matches = fuzzy_find(query, contractors, threshold=0.6)
         if matches:
+            self._track(ctx, "duplicates_shown")
             return self._suggest_duplicates(matches, query)
+        self._track(ctx, "type_asked")
         return self._start_registration(query)
 
     def dm_text(self, payload: Payload, ctx: InteractContext) -> dict:
@@ -222,6 +233,7 @@ class ContractorHandlers:
             fsm_data["claiming_stub_id"] = prev_fsm["claiming_stub_id"]
         if prev_fsm.get("changing_type_id"):
             fsm_data["changing_type_id"] = prev_fsm["changing_type_id"]
+        self._track(ctx, "data_asked", contractor_type=ctype.value)
         return respond(
             [msg(self._DATA_PROMPTS[ctype])], fsm_state="waiting_data",
             fsm_data=fsm_data,
@@ -310,12 +322,13 @@ class ContractorHandlers:
     def dup_callback(self, payload: Payload, ctx: InteractContext) -> dict:
         callback_data = payload.get("callback_data", "")
         if callback_data == "dup:new":
+            self._track(ctx, "type_asked")
             return respond([self._type_selection_prompt()], fsm_state="waiting_type")
         contractor_id = callback_data.removeprefix("dup:")
         contractor = find_contractor_by_id(contractor_id, load_all_contractors())
         if not contractor:
             return respond([msg("Контрагент не найден.")])
-        return self._verify_or_reject(contractor, ctx["user_id"])
+        return self._verify_or_reject(contractor, ctx)
 
     def esrc_callback(self, payload: Payload, ctx: InteractContext) -> dict:  # noqa: PLR0911
         data = payload.get("callback_data", "").removeprefix("esrc:")
@@ -365,6 +378,7 @@ class ContractorHandlers:
             return respond([msg("Контрагент не найден.")], fsm_state=None)
         if contractor.is_stub:
             return respond([msg("Заглушка не имеет типа.")], fsm_state=None)
+        self._track(ctx, "type_asked", flow="change_type", contractor_id=contractor.id)
         return respond(
             [msg(f"Текущий тип: {contractor.type.value}. Выберите новый тип:"),
              self._type_selection_prompt()],
@@ -374,10 +388,23 @@ class ContractorHandlers:
         )
 
     def document(self, payload: Payload, ctx: InteractContext) -> dict:
-        user_id = ctx["user_id"]
-        contractor, _ = self._get_contractor(user_id)
+        contractor, _ = self._get_contractor(ctx["user_id"])
+        try:
+            return self._accept_document(contractor, payload, ctx)
+        except UnreadableImageError:
+            return respond([msg("Не получилось открыть это изображение: файл повреждён или слишком большой. "
+                               "Пришлите, пожалуйста, другое фото или PDF.\n\n"
+                               f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
+
+    def _accept_document(self, contractor, payload: Payload, ctx: InteractContext) -> dict:
+        is_photo = bool(payload.get("file_b64")) and is_image(payload.get("mime", ""), payload.get("filename", ""))
+        # GlobalContractor: a photo of the signed page, saved once the contractor confirms
+        if isinstance(contractor, GlobalContractor) and is_photo:
+            return self._signed_photo(contractor, payload)
         # Samozanyaty: receipt upload
         if isinstance(contractor, SamozanyatyContractor) and payload.get("file_b64"):
+            if is_photo and payload.get("more_files_b64"):  # an album is one receipt, a page per photo
+                payload = {**payload, "file_b64": self._photos_pdf_b64(payload), "mime": "application/pdf"}
             return self._handle_receipt_upload(contractor, payload, ctx)
         # GlobalContractor: signed PDF upload
         drive_link = self._handle_pdf_upload(contractor, payload, ctx.get("progress"))
@@ -386,8 +413,11 @@ class ContractorHandlers:
         return self._document_received(contractor, drive_link, ctx)
 
     def signed_month_callback(self, payload: Payload, ctx: InteractContext) -> dict:
-        """The contractor said which of several sent documents the signed PDF belongs to."""
+        """The contractor said which sent document the file belongs to, or that the photo is not a signed one."""
         month = payload.get("callback_data", "").removeprefix("signed:")
+        if month == _NOT_SIGNED:
+            return respond([msg("Хорошо, фото не сохраняю. Если у вас вопрос — напишите его текстом, "
+                               "я передам администратору.")], fsm_data={})
         contractor, _ = self._get_contractor(ctx["user_id"])
         pending = ctx.get("fsm_data", {}).get("pending_signed")
         if not contractor or not pending:
@@ -406,12 +436,33 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if isinstance(contractor, GlobalContractor):
             return respond([msg(
-                "Мы ожидаем от вас подписанный PDF-документ. "
+                "Мы ожидаем от вас подписанный документ — PDF или фото подписанной страницы. "
                 "Пожалуйста, отправьте его в этот чат.\n\n"
                 f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         return respond([])
 
     # ── Private helpers ──
+
+    def _track(self, ctx, step, *, flow=None, **fields):
+        """Registration funnel: which step this person reached (table registration_steps)."""
+        fsm_data = ctx.get("fsm_data", {})
+        flow = flow or ("claim_stub" if fsm_data.get("claiming_stub_id")
+                        else "change_type" if fsm_data.get("changing_type_id") else "registration")
+        fields.setdefault("contractor_id", fsm_data.get("claiming_stub_id") or fsm_data.get("changing_type_id"))
+        try:  # metrics never fail a registration: the contractor may already be saved
+            DbGateway().log_registration_step(ctx["user_id"], flow, step, **fields)
+        except Exception:
+            logger.exception("Registration step %s not logged", step)
+
+    def _mark_final_parse(self, validation_id):
+        """The parse a contractor was created from: is_final in its log row."""
+        try:
+            DbGateway().update_metadata(validation_id, {"is_final": True})
+        except Exception:
+            logger.exception("Parse %s not marked final", validation_id)
+
+    def _binding_flow(self, contractor):
+        return "claim_stub" if contractor.is_stub else "link"
 
     def _get_contractor(self, user_id):
         contractors = load_all_contractors()
@@ -576,8 +627,17 @@ class ContractorHandlers:
             fsm_data = {**fsm_data, "shown_warnings": [*shown, *soft]}
             progress = self._registration_progress(cls, collected, missing, [*blocking, *soft.values()], fsm_data)
             progress["messages"][0]["data"]["can_confirm"] = not missing and not blocking
+            self._track(ctx, "data_incomplete", contractor_type=ctype.value,
+                        details=self._incomplete_details(missing, blocking, soft))
             return progress
         return self._complete_registration(collected, ctype, cls, raw_text, ctx)
+
+    def _incomplete_details(self, missing, blocking, soft):
+        """What stopped the registration — field names and warning kinds only, never the contractor's values."""
+        return {"missing": list(missing),
+                "blocking": [_WARNING_VALUE_RE.sub("", w) for w in blocking],
+                "soft": [_WARNING_VALUE_RE.sub("", w) for key, w in soft.items() if key != "llm_comment"],
+                "llm_comment": "llm_comment" in soft}
 
     def _unseen_soft_warnings(self, collected, ctype, llm_comment, shown):
         """Soft warnings (heuristics, LLM comment) are shown once: the contractor may know better."""
@@ -623,6 +683,9 @@ class ContractorHandlers:
             secret_code = contractor.secret_code
         else:
             contractor, secret_code = ContractorFactory().create(collected, ctype, telegram_id, contractors)
+        self._track(ctx, "completed", contractor_type=ctype.value, contractor_id=contractor.id, completed=True)
+        if collected.get("_validation_id"):
+            self._mark_final_parse(collected["_validation_id"])
         sides = self._admin_registration_notify(collected, ctype, raw_text, ctx.get("admin_ids", []))
         messages = [self._registration_complete_msg(cls, collected, secret_code)]
         return self._try_invoice_after_registration(contractor, messages, sides)
@@ -685,6 +748,8 @@ class ContractorHandlers:
         sides = [side_msg(admin_id,
                           text=f"Контрагент {contractor.display_name} привязался к Telegram.")
                  for admin_id in ctx.get("admin_ids", [])]
+        self._track(ctx, "type_asked" if contractor.is_stub else "linked", flow=self._binding_flow(contractor),
+                    contractor_id=contractor.id, completed=not contractor.is_stub)
         if contractor.is_stub:
             return respond([
                 msg(f"Отлично! Вы привязаны как {contractor.display_name}."),
@@ -764,6 +829,8 @@ class ContractorHandlers:
         if not updates:
             return respond([msg("Не нашёл в сообщении новых реквизитов. " + _UPDATE_PROMPT)])
         warnings = validate_contractor_fields(updates, contractor.type)
+        if isinstance(contractor, GlobalContractor) and not needs_swift({"swift": contractor.swift, **updates}):
+            warnings = [w for w in warnings if w != SWIFT_NEEDED]  # the SWIFT on file covers the new account
         if warnings:
             return respond([msg("Ничего не изменил — проверьте данные и пришлите ещё раз:\n"
                                 + "\n".join(f"  ⚠ {w}" for w in warnings))])
@@ -849,11 +916,12 @@ class ContractorHandlers:
         if set(draft.article_ids) <= of_month:
             delete_invoice(contractor.id, month)
 
-    def _verify_or_reject(self, contractor, user_id):
-        if contractor.telegram and contractor.telegram != str(user_id):
+    def _verify_or_reject(self, contractor, ctx):
+        if contractor.telegram and contractor.telegram != str(ctx["user_id"]):
             return respond([msg(
                 f"{contractor.display_name} уже привязан к другому аккаунту Telegram. "
                 f"Обратитесь к {ADMIN_TELEGRAM_TAG}, если это ошибка.")])
+        self._track(ctx, "code_asked", flow=self._binding_flow(contractor), contractor_id=contractor.id)
         return respond(
             [msg(f"✓ {contractor.display_name}"),
              msg(f"Введите секретный код для {contractor.display_name}. "
@@ -865,9 +933,35 @@ class ContractorHandlers:
         if not isinstance(contractor, GlobalContractor) or not payload.get("file_b64"):
             return None
         if not payload.get("mime", "").endswith("/pdf"):
-            return respond([msg("Пожалуйста, отправьте подписанный документ в формате PDF.\n\n"
+            return respond([msg("Пожалуйста, отправьте подписанный документ в формате PDF или фотографией.\n\n"
                                f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         return self._upload_signed_pdf(contractor, payload, progress)
+
+    def _signed_photo(self, contractor, payload: Payload) -> dict:
+        """A photo of the signed page is as good as a PDF: nobody should have to convert it by hand.
+
+        But a photo can be anything — a screenshot, a question — so nothing is saved or marked signed
+        until the contractor confirms which document it is. No document awaiting a signature: nothing to save.
+        """
+        sent = self._sent_invoices(contractor.id)
+        if not sent:
+            return respond([msg(
+                "Сейчас у вас нет документа, ожидающего подписи, поэтому фото я не сохранил.\n\n"
+                "Подписанный документ можно прислать сюда в PDF или фотографией — после того как получите его "
+                f"на подпись. Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
+        pending = {"file_b64": self._photos_pdf_b64(payload), "filename": f"{contractor.display_name}+Signed.pdf"}
+        no = [{"text": "Нет", "data": f"signed:{_NOT_SIGNED}"}]
+        if len(sent) > 1:
+            return self._ask_signed_month(contractor, sent, pending, extra_row=no)
+        month = sent[0].month
+        return respond([msg(f"Это подписанный документ за {month}?",
+                            keyboard=[[{"text": "Да", "data": f"signed:{month}"}], no])],
+                       fsm_data={"pending_signed": pending})
+
+    @staticmethod
+    def _photos_pdf_b64(payload: Payload) -> str:
+        pages = (payload["file_b64"], *(payload.get("more_files_b64") or []))
+        return base64.b64encode(images_to_pdf([base64.b64decode(page) for page in pages])).decode()
 
     def _upload_signed_pdf(self, contractor, payload, progress):
         """The signed PDF belongs to the proforma we sent, not to whatever month is 'previous' today."""
@@ -883,9 +977,11 @@ class ContractorHandlers:
                        if i.contractor_id == contractor_id and i.status == InvoiceStatus.SENT),
                       key=lambda i: i.month)
 
-    def _ask_signed_month(self, contractor, sent, pending: dict) -> dict:
+    def _ask_signed_month(self, contractor, sent, pending: dict, extra_row: list | None = None) -> dict:
         buttons = [[{"text": f"{i.month} — {fmt_money(int(i.amount), contractor)}", "data": f"signed:{i.month}"}]
                    for i in sent]
+        if extra_row:
+            buttons.append(extra_row)
         return respond([msg("У вас несколько документов на подписи. К какому относится этот файл?", keyboard=buttons)],
                        fsm_data={"pending_signed": pending})
 

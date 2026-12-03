@@ -101,6 +101,15 @@ _ACTIONS = {
 }
 
 
+def _format(result: dict) -> str:
+    """Text for the user when the router runs a read-only action directly."""
+    if "contractors" in result:
+        return "\n".join(f"• {c['name']} — {c['type']} ({c['id']})" for c in result["contractors"])
+    if "contractor" in result:
+        return f"Ставка за статью у {result['contractor']}: EUR {result['eur']}, RUB {result['rub']}"
+    return result.get("error") or result["result"]
+
+
 def make_contractors_tool() -> Tool:
     def fn(args: dict, _ctx: ToolContext) -> dict:
         action = args.get("action", "lookup")
@@ -140,4 +149,6 @@ def make_contractors_tool() -> Tool:
         ],
         nl_routable=True,
         conversational=True,
+        nl_actions=frozenset({"lookup", "get_rate"}),
+        nl_format=_format,
     )

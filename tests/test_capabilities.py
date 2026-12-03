@@ -58,7 +58,7 @@ def _all_tools() -> list:
     for name in tools.__all__:
         factory = getattr(tools, name)
         if name == "make_query_db_tools":
-            result.extend(factory({db: MagicMock() for db in ("republic_db", "redefine_db", "agent_db")}))
+            result.extend(factory({db: MagicMock() for db in ("republic_db", "redefine_db", "agent_db")}, MagicMock()))
         else:
             result.append(factory(*[MagicMock() for _ in inspect.signature(factory).parameters]))
     return result
@@ -166,7 +166,9 @@ def test_tool_has_permissions_in_a_migration(tool):
     """Без строки в tool_permissions инструмент не виден никому (так было с get_invoices)."""
     migrations = (SRC / "backend" / "infrastructure" / "repositories" / "postgres" / "migrations").glob("*.sql")
     seeded = "".join(path.read_text() for path in migrations)
-    assert f"('{tool.name}'," in seeded, f"у {tool.name} нет прав: добавьте миграцию в tool_permissions"
+    row = f"('{tool.name}',"  # строка VALUES
+    derived = f"INSERT INTO tool_permissions (tool_name, environment, allowed_roles)\nSELECT '{tool.name}',"
+    assert row in seeded or derived in seeded, f"у {tool.name} нет прав: добавьте миграцию в tool_permissions"
 
 
 @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t.name)
@@ -178,6 +180,17 @@ def test_tool_is_fully_described(tool):
         assert tool.examples, "инструменту, доступному обычным текстом, нужны примеры запросов"
     if tool.slash_command:
         assert tool.slash_command in {c.name for c in DECLARED}, "slash_command указывает на несуществующую команду"
+
+
+@pytest.mark.parametrize("tool", [t for t in TOOLS if t.nl_routable], ids=lambda t: t.name)
+def test_router_can_fill_tool_arguments(tool):
+    """Роутер либо отдаёт инструменту текст целиком (nl_param), либо выполняет его читающие действия."""
+    properties = tool.parameters.get("properties", {})
+    if tool.nl_param in properties or not properties:
+        return
+    assert tool.nl_actions, "инструменту с action нужны nl_actions — что роутер может выполнить сразу"
+    assert tool.nl_actions <= set(properties["action"]["enum"])
+    assert tool.nl_format, "результат прямого вызова нужно показать текстом — nl_format"
 
 
 def test_router_prompt_mentions_only_routable_tools():
@@ -205,7 +218,7 @@ def test_every_scenario_is_a_real_interaction():
 
 def test_agent_context_lists_commands_tools_and_contractor_actions():
     section = capabilities.for_prompt(TOOLS, "/health — Проверить доступность сайтов и сервисов")
-    prompt = build_system_prompt({}, "", "", "", capabilities=section)
+    prompt = build_system_prompt({}, "", "", capabilities=section)
 
     assert "/health — Проверить доступность сайтов и сервисов" in prompt
     for tool in capabilities.nl_tools(TOOLS):

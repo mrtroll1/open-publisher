@@ -30,3 +30,11 @@ def test_executor_handles_error():
 
     assert result["completed"] is False
     assert "LLM unavailable" in result["result"]
+
+
+def test_executor_result_links_to_the_current_site():
+    executor = AgentTaskExecutor(lambda input_text, auth, **kw: {"reply": "см. https://republic.ru/posts/1"})
+
+    result = executor.execute({"id": "t1", "title": "Подборка"}, "Goal context")
+
+    assert result == {"result": "см. https://republicmag.io/posts/1", "completed": True}

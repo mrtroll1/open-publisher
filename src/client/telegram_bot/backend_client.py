@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from collections.abc import Callable
@@ -138,6 +139,14 @@ async def process_stream(  # noqa: PLR0913
         payload["reply_to_message_id"] = reply_to_message_id
         payload["reply_to_text"] = reply_to_text
     return await _stream_with_retry("POST", "/brain/process/stream", on_progress=on_progress, json=payload)
+
+
+async def transcribe(audio: bytes, mime_type: str) -> str:
+    """Speech to text for a voice message."""
+    resp = await _request_with_retry("POST", "/transcribe", json={
+        "audio_b64": base64.b64encode(audio).decode(), "mime_type": mime_type,
+    })
+    return _unwrap(resp)
 
 
 async def command(cmd: str, args: str, environment_id: str, user_id: str) -> dict:

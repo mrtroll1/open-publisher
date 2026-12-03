@@ -46,6 +46,11 @@ class Tool:
     nl_routable: bool = True
     conversational: bool = False
     nl_param: str = "input"
+    # Инструмент с action: какие действия роутер выполняет сразу (остальные — через разговор)
+    # и как показать их результат пользователю.
+    nl_actions: frozenset[str] = frozenset()
+    nl_format: Callable[[dict], str] | None = None
+    max_failures: int | None = None  # errors before the ReAct loop gives up; None — the loop's own limit
 
     def execute(self, args: dict, ctx: ToolContext) -> dict:
         return self.fn(args, ctx)

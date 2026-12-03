@@ -199,6 +199,11 @@ async def fetch_unread():
     return _unwrap(resp)
 
 
+async def ack_inbox(uid: str):
+    resp = await _request_with_retry("POST","/inbox/ack", json={"uid": uid})
+    return _unwrap(resp)
+
+
 async def get_pending_support(uid: str) -> dict | None:
     resp = await _request_with_retry("GET",f"/inbox/pending-support/{uid}")
     return _unwrap(resp)

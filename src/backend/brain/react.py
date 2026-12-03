@@ -61,8 +61,12 @@ def _execute_tool_calls(tool_calls, tools_by_name, auth_ctx, failed_tools, _log)
     return results
 
 
-def _has_repeated_failures(failed_tools, limit: int = 2) -> bool:
-    return any(c >= limit for c in failed_tools.values())
+def _over_limit(failed_tools, tools_by_name, limit: int) -> dict[str, int]:
+    """Tools that failed as often as they are allowed to: their own max_failures, else the loop's."""
+    return {
+        name: count for name, count in failed_tools.items()
+        if count >= (getattr(tools_by_name.get(name), "max_failures", None) or limit)
+    }
 
 
 def conversation_handler(
@@ -209,8 +213,9 @@ class ReactLoop:
 
             if self.stop():
                 return text, False
-            if _has_repeated_failures(failed_tools, self.max_failures):
-                self._log_repeated_failures(failed_tools)
+            over_limit = _over_limit(failed_tools, tools_by_name, self.max_failures)
+            if over_limit:
+                self._log_repeated_failures(over_limit)
                 break
 
             text, tool_calls, resp_content = self._continue_loop(
@@ -239,6 +244,6 @@ class ReactLoop:
             turn_history.append(resp_content)
 
     def _log_repeated_failures(self, failed_tools):
-        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items() if c >= self.max_failures)
+        errors = "; ".join(f"{n}: {c}x" for n, c in failed_tools.items())
         logger.warning("Breaking ReAct loop — repeated tool failures: %s", errors)
         self.log("loop_break", {"reason": "repeated failures", "details": errors})

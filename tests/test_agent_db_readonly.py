@@ -46,9 +46,7 @@ def test_no_password_no_dsn():
 
 def _sql_tools() -> dict:
     """The SQL tools the wiring builds when there are no external databases."""
-    if hasattr(wiring, "_sql_tool_gateways"):  # the name after REP-120
-        return wiring._sql_tool_gateways({})
-    return wiring._create_query_db_map(MagicMock(), {}, MagicMock())
+    return wiring._sql_tool_gateways({})
 
 
 def test_agent_db_is_not_built_without_password():

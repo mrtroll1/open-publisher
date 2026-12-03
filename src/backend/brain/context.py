@@ -19,8 +19,13 @@ _BASE_INSTRUCTIONS = [
     "ФОРМАТ: Telegram. ЗАПРЕЩЕНО: markdown-таблицы (|---|), republic.ru. Для списков данных — нумерованный список. Ссылки на статьи: {site}/posts/<id>.",
     "НИКОГДА не выдумывай данные. Если инструмент не вернул результат (ошибка, пустой ответ) — сообщи об этом пользователю, но НЕ придумывай заголовки, названия, цифры или другие данные.",
     "Перед прошлыми сообщениями собеседника стоит метка [дата время, автор, run_id=…]: когда оно написано, кем (в группе) и какой запуск на него ответил. В своих ответах метку не пиши.",
-    "Если спрашивают о твоих прошлых действиях — используй agent_db для поиска в run_logs по run_id из истории. НИКОГДА не выдумывай SQL-запросы или результаты.",
 ]
+
+# Only for those who have the agent_db tool.
+_AGENT_DB_HINT = (
+    "Если спрашивают о твоих прошлых действиях — используй agent_db для поиска в run_logs по run_id из истории. "
+    "НИКОГДА не выдумывай SQL-запросы или результаты."
+)
 
 
 def _optional_section(title: str, content: str) -> str:
@@ -43,10 +48,12 @@ _DM_ROLE_CONTEXT = {
 }
 
 
-def build_system_prompt(env: dict, user_context: str, knowledge: str,
-                        goals_summary: str = "", capabilities: str = "") -> str:
+def build_system_prompt(env: dict, user_context: str, knowledge: str,  # noqa: PLR0913
+                        goals_summary: str = "", capabilities: str = "", *, agent_db: bool = False) -> str:
     parts = [now_line()]
     parts.extend(line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS)
+    if agent_db:
+        parts.append(_AGENT_DB_HINT)
     env_context = env.get("system_context", "")
     if not env_context:
         env_context = _DM_ROLE_CONTEXT.get(env.get("role", ""), "")

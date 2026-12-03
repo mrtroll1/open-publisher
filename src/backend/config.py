@@ -220,6 +220,10 @@ EMAIL_RECENT_WINDOW = int(os.getenv("EMAIL_RECENT_WINDOW", "120"))
 EMAIL_IDLE_TIMEOUT = int(os.getenv("EMAIL_IDLE_TIMEOUT", "300"))
 EMAIL_ERROR_RETRY_DELAY = int(os.getenv("EMAIL_ERROR_RETRY_DELAY", "30"))
 
+# --- Conversation history handed to the assistant ---
+HISTORY_MAX_MESSAGES = int(os.getenv("HISTORY_MAX_MESSAGES", "12"))
+HISTORY_MAX_CHARS = int(os.getenv("HISTORY_MAX_CHARS", "12000"))
+
 # --- Knowledge expiry (days) ---
 EXPIRY_CONVERSATION_FACTS_DAYS = int(os.getenv("EXPIRY_CONVERSATION_FACTS_DAYS", "30"))
 EXPIRY_ARTICLE_SUMMARY_DAYS = int(os.getenv("EXPIRY_ARTICLE_SUMMARY_DAYS", "90"))

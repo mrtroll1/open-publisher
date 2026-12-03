@@ -55,7 +55,7 @@ async def _handle_nl_reply(message: types.Message, state: FSMContext) -> bool:
     thinking: ThinkingMessage | None = None
     try:
         thinking, result = await stream_with_thinking(message, thinking,
-            input=message.text, chat_id=message.chat.id,
+            input=message.text,
             reply_to_message_id=reply.message_id, reply_to_text=reply.text or "")
         answer, parent_id, run_id = _extract_result_fields(result)
         sent = await _finish_thinking(thinking, message, answer, reply_to_message_id=message.message_id)
@@ -85,6 +85,7 @@ async def stream_with_thinking(message, thinking, **kwargs):
     result = await backend_client.process_stream(
         environment_id=str(message.chat.id),
         user_id=str(message.from_user.id),
+        chat_id=message.chat.id,  # the assistant reads this chat's last turns as history
         commands=commands.menu(is_admin=is_admin(message.from_user.id)),
         on_progress=_on_progress, **kwargs)
     return thinking, result

@@ -192,7 +192,8 @@ async def _save_turn(  # noqa: PLR0913
     try:
         channel = "group" if message.chat.type in ("group", "supergroup") else "dm"
         meta = {**metadata, "channel": channel,
-                "telegram_message_id": message.message_id}
+                "telegram_message_id": message.message_id,
+                "author": {"id": message.from_user.id, "name": message.from_user.full_name}}
         user_entry_id = await backend_client.save_message(
             text=user_text, chat_id=message.chat.id, type="user",
             parent_id=parent_id, metadata=meta,

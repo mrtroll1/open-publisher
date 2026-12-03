@@ -133,6 +133,62 @@ class MessageRepo(BasePostgresRepo):
                         return str(row[0])
         return None
 
+    def find_inbound_email(self, uid: str) -> str | None:
+        """Id of the stored inbound letter with this Gmail id, if it was saved before."""
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT id FROM messages
+                   WHERE environment = 'email' AND metadata->>'direction' = 'inbound'
+                     AND metadata->>'uid' = %s
+                   ORDER BY created_at LIMIT 1""",
+                (uid,),
+            )
+            row = cur.fetchone()
+            return str(row[0]) if row else None
+
+    # --- Inbox tracking by Gmail id ---
+
+    def emails_to_skip(self, uids: list[str]) -> set[str]:
+        """Of these Gmail ids: the ones already handled and the failed ones not yet due for a retry."""
+        if not uids:
+            return set()
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT uid FROM email_inbox
+                   WHERE uid = ANY(%s) AND (status = 'processed' OR retry_at > NOW())""",
+                (uids,),
+            )
+            return {row[0] for row in cur.fetchall()}
+
+    def mark_email_processed(self, uid: str, outcome: str) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """INSERT INTO email_inbox (uid, status, outcome) VALUES (%s, 'processed', %s)
+                   ON CONFLICT (uid) DO UPDATE
+                   SET status = 'processed', outcome = EXCLUDED.outcome, retry_at = NULL, updated_at = NOW()""",
+                (uid, outcome),
+            )
+
+    def mark_email_failed(self, uid: str, error: str) -> int:
+        """Record a failed attempt and schedule the retry. Returns the attempt number.
+
+        The first failure is retried on the next poll, later ones after 10, 20, 40 minutes… up to 6 hours.
+        """
+        with self._cursor() as cur:
+            cur.execute(
+                """INSERT INTO email_inbox (uid, status, attempts, last_error, retry_at)
+                   VALUES (%s, 'failed', 1, %s, NOW())
+                   ON CONFLICT (uid) DO UPDATE
+                   SET status = 'failed', attempts = email_inbox.attempts + 1,
+                       last_error = EXCLUDED.last_error, updated_at = NOW(),
+                       retry_at = NOW() + LEAST(10 * POWER(2, email_inbox.attempts - 1), 360) * INTERVAL '1 minute'
+                   WHERE email_inbox.status <> 'processed'
+                   RETURNING attempts""",
+                (uid, error[:1000]),
+            )
+            row = cur.fetchone()
+            return row[0] if row else 0
+
     def get_thread_history(self, message_id: str, limit: int = 10) -> list[dict]:
         """Get all messages in a thread by walking up to root, then fetching all descendants."""
         # Walk up to find root

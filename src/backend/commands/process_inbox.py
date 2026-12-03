@@ -7,11 +7,19 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 
 from backend.brain.dynamic.assess_editorial import AssessEditorial
 from backend.brain.dynamic.classify_inbox import ClassifyInbox
 from backend.commands.draft_support import TechSupportHandler
-from backend.config import AUTOMATED_SENDERS, CHIEF_EDITOR_EMAIL, SUPPORT_ADDRESSES
+from backend.config import (
+    AUTOMATED_SENDERS,
+    CHIEF_EDITOR_EMAIL,
+    EMAIL_MAX_ITEMS_PER_POLL,
+    EMAIL_POLL_BUDGET,
+    SUPPORT_ADDRESSES,
+)
 from backend.infrastructure.gateways.email_gateway import EmailGateway
 from backend.infrastructure.repositories.postgres import DbGateway
 from backend.models import EditorialItem, InboxCategory, IncomingEmail, PendingItem, SupportDraft
@@ -44,6 +52,7 @@ class InboxWorkflow:
         self._assessor = assessor
         self._pending_support: dict[str, SupportDraft] = {}
         self._pending_editorial: dict[str, EditorialItem] = {}
+        self._poll_lock = threading.Lock()
 
     # --- Full process flow ---
 
@@ -188,8 +197,41 @@ class InboxWorkflow:
 
     # --- Email access (used by listener) ---
 
-    def fetch_unread(self) -> list[IncomingEmail]:
-        return self._email_gw.fetch_unread()
+    def poll(self) -> list[PendingItem]:
+        """Handle the unread letters not handled yet. Returns the items that wait for the admin.
+
+        A letter counts as handled only after process() went through: one that failed is left for a
+        later poll and does not stop the others.
+        """
+        if not self._poll_lock.acquire(blocking=False):
+            logger.info("Gmail poll skipped: the previous one is still running")
+            return []
+        try:
+            return self._poll()
+        finally:
+            self._poll_lock.release()
+
+    def _poll(self) -> list[PendingItem]:
+        unread = self._email_gw.list_unread_ids()
+        skip = self._db.emails_to_skip(unread)
+        todo = [uid for uid in unread if uid not in skip]
+        logger.info("Gmail poll: %d unread, %d to handle", len(unread), len(todo))
+        deadline = time.monotonic() + EMAIL_POLL_BUDGET
+        items: list[PendingItem] = []
+        for n, uid in enumerate(todo):
+            if len(items) >= EMAIL_MAX_ITEMS_PER_POLL or time.monotonic() > deadline:
+                logger.info("Gmail poll: %d letters left for the next poll", len(todo) - n)
+                break
+            try:
+                item = self.process(self._email_gw.fetch(uid))
+            except Exception as e:
+                attempt = self._db.mark_email_failed(uid, repr(e))
+                logger.exception("Email uid=%s failed (attempt %d), will be retried", uid, attempt)
+                continue
+            self._db.mark_email_processed(uid, item.category if item else "ignored")
+            if item:
+                items.append(item)
+        return items
 
     def idle_wait(self, timeout: int = 300) -> bool:
         return self._email_gw.idle_wait(timeout)

@@ -277,3 +277,103 @@ def test_duplicate_support_email_ignored():
 
     assert second is None
     assert tech_support.draft_reply.call_count == 1
+
+
+# ── Poll: letters are tracked by Gmail id ───────────────────────────
+
+
+def _polling_workflow(unread, *, skip=()):
+    """Support inbox with the given unread Gmail ids; every letter gets a draft."""
+    tech_support = MagicMock()
+    tech_support.draft_reply.side_effect = lambda email: SupportDraft(
+        email=email, can_answer=True, draft_reply=f"reply to {email.uid}")
+    wf, deps = _make_workflow(tech_support=tech_support)
+    deps["email_gw"].list_unread_ids.return_value = list(unread)
+    deps["email_gw"].fetch.side_effect = lambda uid: _make_email(uid=uid, to_addr="support@test.com")
+    deps["db"].emails_to_skip.return_value = set(skip)
+    return wf, deps
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_poll_drafts_every_unread_letter_and_marks_it_processed():
+    wf, deps = _polling_workflow(["a", "b"])
+
+    items = wf.poll()
+
+    assert [i.uid for i in items] == ["a", "b"]
+    assert [c.args for c in deps["db"].mark_email_processed.call_args_list] == [
+        ("a", InboxCategory.TECH_SUPPORT), ("b", InboxCategory.TECH_SUPPORT)]
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_poll_skips_letters_already_processed():
+    wf, deps = _polling_workflow(["old", "new"], skip={"old"})
+
+    items = wf.poll()
+
+    assert [i.uid for i in items] == ["new"]
+    deps["email_gw"].fetch.assert_called_once_with("new")
+    deps["db"].emails_to_skip.assert_called_once_with(["old", "new"])
+
+
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_failed_letter_does_not_stop_the_batch_and_is_left_for_retry():
+    wf, deps = _polling_workflow(["bad", "good"])
+    draft = deps["tech_support"].draft_reply.side_effect
+
+    def fail_on_bad(email):
+        if email.uid == "bad":
+            raise RuntimeError("402 Payment Required")
+        return draft(email)
+    deps["tech_support"].draft_reply.side_effect = fail_on_bad
+
+    items = wf.poll()
+
+    assert [i.uid for i in items] == ["good"]
+    deps["db"].mark_email_failed.assert_called_once_with("bad", "RuntimeError('402 Payment Required')")
+    deps["db"].mark_email_processed.assert_called_once_with("good", InboxCategory.TECH_SUPPORT)
+
+
+def test_letter_that_failed_to_download_is_left_for_retry():
+    wf, deps = _polling_workflow(["a"])
+    deps["email_gw"].fetch.side_effect = BrokenPipeError(32, "Broken pipe")
+
+    assert wf.poll() == []
+    deps["db"].mark_email_failed.assert_called_once()
+    deps["db"].mark_email_processed.assert_not_called()
+
+
+def test_letter_nobody_has_to_answer_is_marked_processed():
+    wf, deps = _polling_workflow(["n1"])
+    deps["email_gw"].fetch.side_effect = lambda uid: _make_email(uid=uid, from_addr="noreply@shop.com")
+
+    assert wf.poll() == []
+    deps["db"].mark_email_processed.assert_called_once_with("n1", "ignored")
+
+
+@patch("backend.commands.process_inbox.EMAIL_MAX_ITEMS_PER_POLL", 2)
+@patch("backend.commands.process_inbox.SUPPORT_ADDRESSES", ["support@test.com"])
+def test_backlog_is_spread_over_polls():
+    wf, deps = _polling_workflow(["a", "b", "c"])
+
+    items = wf.poll()
+
+    assert [i.uid for i in items] == ["a", "b"]
+    assert deps["tech_support"].draft_reply.call_count == 2
+
+
+@patch("backend.commands.process_inbox.EMAIL_POLL_BUDGET", -1)
+def test_poll_starts_no_letter_past_the_time_budget():
+    wf, deps = _polling_workflow(["a"])
+
+    assert wf.poll() == []
+    deps["email_gw"].fetch.assert_not_called()
+    deps["db"].mark_email_failed.assert_not_called()
+
+
+def test_poll_does_not_run_twice_at_once():
+    wf, deps = _polling_workflow(["a"])
+    wf._poll_lock.acquire()
+
+    assert wf.poll() == []
+    deps["email_gw"].list_unread_ids.assert_not_called()

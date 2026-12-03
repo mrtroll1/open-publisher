@@ -258,14 +258,8 @@ def skip_editorial(req: UidRequest) -> BrainResponse:
 
 @app.post("/inbox/fetch-unread")
 def fetch_unread() -> BrainResponse:
-    """Fetch unread emails, classify each, return processed items with drafts."""
-    emails = inbox.fetch_unread()
-    results = []
-    for em in emails:
-        item = inbox.process(em)
-        if item:
-            results.append(_email_to_entry(item))
-    return BrainResponse(result=results)
+    """Handle the unread emails not handled yet, return the items that wait for the admin."""
+    return BrainResponse(result=[_email_to_entry(item) for item in inbox.poll()])
 
 @app.post("/inbox/revise-support")
 def revise_support(req: UidTextRequest) -> BrainResponse:

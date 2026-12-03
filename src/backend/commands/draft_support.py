@@ -66,6 +66,10 @@ class TechSupportHandler:
                     case.run_id, draft.email.uid, case.can_answer, len(case.actions))
 
     def _save_inbound(self, email: IncomingEmail) -> str:
+        # A retry after a failed attempt: the letter is already in the thread.
+        existing = self._db.find_inbound_email(email.uid)
+        if existing:
+            return existing
         parent_id = self._db.find_email_parent(
             in_reply_to=email.in_reply_to, subject=email.subject,
         )

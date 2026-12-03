@@ -4,6 +4,7 @@ from conftest import make_tool
 
 from backend.brain import Brain
 from backend.brain.authorizer import AuthContext
+from backend.brain.router import Route
 from backend.brain.tool import ToolContext, register_tool
 
 
@@ -30,13 +31,13 @@ def _make_brain(auth, router_returns=None, conversation_returns=None):
 
 
 def test_router_returns_tool_executes_it():
-    tool = make_tool("greet", fn=lambda args, ctx: {"greeting": f"hello {args['input']}"})
+    tool = make_tool("greet", fn=lambda args, ctx: {"greeting": f"hello {args['name']}"})
     auth = _make_auth(tools=[tool])
-    brain = _make_brain(auth, router_returns=tool)
+    brain = _make_brain(auth, router_returns=Route(tool, {"name": "Ivanov"}))
 
-    result = brain.process("hi", "env1", "user1")
+    result = brain.process("say hi to Ivanov", "env1", "user1")
 
-    assert result == {"greeting": "hello hi"}
+    assert result == {"greeting": "hello Ivanov"}
 
 
 def test_router_returns_none_goes_to_conversation():

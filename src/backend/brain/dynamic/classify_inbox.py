@@ -4,8 +4,19 @@ from backend.brain.base_genai import BaseGenAI
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 
+_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "category": {"type": "string", "enum": ["tech_support", "editorial", "ignore"]},
+        "reason": {"type": "string"},
+    },
+    "required": ["category", "reason"],
+    "additionalProperties": False,
+}
+
 
 class ClassifyInbox(BaseGenAI):
+    SCHEMA = _SCHEMA
 
     def __init__(self, llm: ClaudeGateway, retriever: KnowledgeRetriever):
         super().__init__(llm)

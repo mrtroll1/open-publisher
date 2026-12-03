@@ -36,6 +36,7 @@ __all__ = [
     "_send",
     "_send_html",
     "_support_draft_map",
+    "is_failure",
     "parse_date_range_arg",
     "parse_month_arg",
     "resolve_environment_record",
@@ -178,17 +179,25 @@ async def _send_html(message: types.Message, text: str, **kwargs) -> types.Messa
     return last
 
 
+def is_failure(result: object) -> bool:
+    """The backend explained why Claude did not answer (no balance, outage, refusal) instead of answering."""
+    return isinstance(result, dict) and bool(result.get("error"))
+
+
 async def _save_turn(  # noqa: PLR0913
     message: types.Message, sent: types.Message,
     user_text: str, bot_text: str, metadata: dict, *,
-    parent_id: str | None = None,
+    parent_id: str | None = None, failed: bool = False,
 ) -> None:
     """Save user+assistant message pair to DB. Never raises.
 
     Args:
         parent_id: message id of the message being replied to.
                    Links the user entry into an existing reply chain.
+        failed: the reply only explains a failure — it is not part of the dialogue and is not saved.
     """
+    if failed:
+        return
     try:
         channel = "group" if message.chat.type in ("group", "supergroup") else "dm"
         meta = {**metadata, "channel": channel,

@@ -19,6 +19,7 @@ from telegram_bot.handler_utils import (
     _save_turn,
     _send,
     _support_draft_map,
+    is_failure,
     send_typing,
 )
 from telegram_bot.support_view import draft_buttons, format_draft_text
@@ -67,7 +68,7 @@ async def cmd_support(message: types.Message, _state: FSMContext) -> None:
             )
             answer = result.get("reply", str(result)) if isinstance(result, dict) else str(result)
             sent = await thinking.finish_long(answer)
-        await _save_turn(message, sent, text, answer, {"command": "tech_support"})
+        await _save_turn(message, sent, text, answer, {"command": "tech_support"}, failed=is_failure(result))
     except Exception:
         logger.exception("Support question failed")
         await message.answer(replies.admin.support_error)

@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import anthropic
 import pytest
 
 from backend import interact
@@ -231,6 +232,7 @@ def test_unreadable_schema_is_reported_and_keeps_the_old_snapshot(db):
     _watch(db, {"republic_db": gateway}).run()
 
     assert "Не удалось прочитать схему republic: ssh tunnel is down" in _text(db)
+    assert "DELETE FROM" not in _text(db)  # a failed connection is not a reason to reset the snapshot
     assert "traceback" not in _text(db)
     assert db.latest_schema_snapshot("republic_db") == OLD
     assert not db.notifications[0]["payload"]["buttons"]
@@ -249,6 +251,8 @@ def test_lost_access_is_not_taken_for_dropped_tables(db, answer, reason):
     _watch(db, {"redefine_db": FakeGateway(answer)}, llm).run()
 
     assert f"Не удалось прочитать схему redefine: {reason}" in _text(db)
+    # Tables dropped on purpose look the same: the admin is told how to start from a fresh snapshot.
+    assert "DELETE FROM schema_snapshots WHERE db = 'redefine_db';" in _text(db)
     assert db.latest_schema_snapshot("redefine_db") == OLD  # next week compares with the real schema
     assert len(db.snapshots) == 1
     assert not db.notifications[0]["payload"]["buttons"]  # nothing to save as «удалены»
@@ -260,6 +264,7 @@ def test_empty_schema_on_the_first_run_is_not_saved(db):
 
     assert not db.snapshots
     assert "Не удалось прочитать схему redefine: схема пуста" in _text(db)
+    assert "DELETE FROM" not in _text(db)  # no snapshot to reset
 
 
 def test_save_button_fits_telegram_callback_data():
@@ -348,11 +353,20 @@ def test_unreachable_database_and_silent_model_time_out():
 
     llm = ClaudeGateway.__new__(ClaudeGateway)
     llm._model, llm._client = "fast", MagicMock()
-    llm._client.messages.create.return_value = MagicMock(content=[MagicMock(type="text", text='{"a": 1}')])
-    assert llm.call("prompt", timeout=60) == {"a": 1}
-    assert llm._client.messages.create.call_args.kwargs["timeout"] == 60
-    llm.call("prompt")
-    assert "timeout" not in llm._client.messages.create.call_args.kwargs
+    create = llm._client.messages.create
+    answer = MagicMock(content=[MagicMock(type="text", text='{"a": 1}')], stop_reason="end_turn")
+    create.return_value = answer
+    with patch("backend.infrastructure.gateways.claude_gateway.llm_journal"):
+        assert llm.call("prompt", timeout=60) == {"a": 1}
+        assert create.call_args.kwargs["timeout"] == 60
+        llm.call("prompt")
+        assert "timeout" not in create.call_args.kwargs
+        # The retry without the rejected schema keeps the timeout.
+        rejected = anthropic.BadRequestError("output_config.format: schema is not supported",
+                                             response=MagicMock(status_code=400), body=None)
+        create.side_effect = [rejected, answer]
+        llm.call("prompt", schema={"type": "object"}, timeout=60)
+        assert [c.kwargs["timeout"] for c in create.call_args_list[-2:]] == [60, 60]
 
 
 # ── Aged knowledge ───────────────────────────────────────────────────

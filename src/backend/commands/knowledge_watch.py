@@ -35,6 +35,8 @@ _TELEGRAM_LIMIT = 4000
 _HEADER = "Сторож знаний: итоги недели"
 _SAVE_HINT = "Кнопка сохраняет черновик как есть. Своё описание — обычным «запомни …»."
 _DRAFT_CUT = "…\n(по кнопке сохранится целиком)"
+_RESET_HINT = ("Если таблицы удалены намеренно, сбросьте снимок в базе агента: "
+               "DELETE FROM schema_snapshots WHERE db = '{domain}'; — следующая проверка сохранит схему заново.")
 
 _MONTHS = "январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр"
 _PRICE_OR_DATE = re.compile(
@@ -164,7 +166,10 @@ class KnowledgeWatch:
                 current = self._read(gateway, before)
             except Exception as e:
                 logger.warning("Knowledge watch: could not read the schema of %s", name, exc_info=True)
-                sections.append(f"Не удалось прочитать схему {name}: {_error_line(str(e))}")
+                line = f"Не удалось прочитать схему {name}: {_error_line(str(e))}"
+                if isinstance(e, SchemaUnreadableError) and before:
+                    line += "\n" + _RESET_HINT.format(domain=domain)
+                sections.append(line)
                 continue
             finally:
                 gateway.close()

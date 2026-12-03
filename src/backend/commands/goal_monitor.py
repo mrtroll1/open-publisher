@@ -15,6 +15,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_TRIGGER_SCHEMA = {
+    "type": "object",
+    "properties": {"triggered": {"type": "boolean"}, "reason": {"type": "string"}},
+    "required": ["triggered", "reason"],
+    "additionalProperties": False,
+}
+
 
 class GoalMonitor:
     def __init__(self, db: DbGateway, llm: ClaudeGateway,
@@ -54,7 +61,7 @@ class GoalMonitor:
                     "SIBLING_TASKS": sibling_lines or "(нет)",
                     "CURRENT_DATE": datetime.utcnow().strftime("%Y-%m-%d"),
                 })
-                result = self._llm.call(prompt)
+                result = self._llm.call(prompt, schema=_TRIGGER_SCHEMA)
                 if result.get("triggered"):
                     self._db.update_task(task["id"], status="in_progress")
                     if task.get("goal_id"):

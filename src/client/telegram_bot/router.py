@@ -33,7 +33,13 @@ from telegram_bot import backend_client, replies, voice
 from telegram_bot.bot_helpers import get_admin_ids, is_admin
 from telegram_bot.commands import ADMIN, COMMANDS, available, menu
 from telegram_bot.config import BOT_USERNAME
-from telegram_bot.handler_utils import ThinkingMessage, _save_turn, _send_html, resolve_environment_record
+from telegram_bot.handler_utils import (
+    ThinkingMessage,
+    _save_turn,
+    _send_html,
+    is_failure,
+    resolve_environment_record,
+)
 from telegram_bot.handlers.admin_handlers import awaits_exact_reply, handle_admin_reply
 from telegram_bot.handlers.contractor_handlers import (
     handle_amount_input,
@@ -198,7 +204,7 @@ async def _send_group_result(message, clean_text, result, thinking):
     meta = {"command": "nl_group"}
     if run_id:
         meta["run_id"] = run_id
-    await _save_turn(message, sent, clean_text, answer, meta, parent_id=parent_id)
+    await _save_turn(message, sent, clean_text, answer, meta, parent_id=parent_id, failed=is_failure(result))
 
 
 def _build_nl_kwargs(clean_text: str, message: types.Message, *, is_reply_to_bot: bool) -> dict:

@@ -19,6 +19,12 @@ _FORMATS = {
     "task_triggered": "⚡ Задача активирована: {task_title}\nПричина: {reason}",
     "task_overdue": "⏰ Задача просрочена: {task_title}\nДедлайн: {due_date}",
     "task_completed": "✅ Агент выполнил: {task_title}\nРезультат: {result}",
+    # Сообщения о Claude API: баланс, лимиты, сбои, расход — текст готовит backend
+    "llm_billing": "{text}",
+    "llm_rate_limit": "{text}",
+    "llm_unavailable": "{text}",
+    "llm_spend_alert": "{text}",
+    "llm_usage_weekly": "{text}",
 }
 
 

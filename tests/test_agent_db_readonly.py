@@ -137,8 +137,8 @@ def test_each_query_is_its_own_read_only_transaction():
 
 
 def test_run_logs_hint_only_with_agent_db():
-    assert "agent_db" not in build_system_prompt({}, "", "")
-    assert "run_logs" in build_system_prompt({}, "", "", agent_db=True)
+    assert "agent_db" not in build_system_prompt({})
+    assert "run_logs" in build_system_prompt({}, agent_db=True)
 
 
 # ── Migration ────────────────────────────────────────────────────────

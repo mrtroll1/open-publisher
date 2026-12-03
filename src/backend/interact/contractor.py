@@ -10,6 +10,7 @@ from typing import ClassVar
 from backend.commands.budget.redirect import redirect_in_budget, unredirect_in_budget
 from backend.commands.contractor.create import ContractorFactory
 from backend.commands.contractor.registration import RegistrationParser
+from backend.commands.contractor.validate import SWIFT_NEEDED, needs_swift
 from backend.commands.contractor.validate import soft_warnings as soft_contractor_warnings
 from backend.commands.contractor.validate import validate_fields as validate_contractor_fields
 from backend.commands.invoice.generate import GenerateInvoice
@@ -68,6 +69,7 @@ logger = logging.getLogger(__name__)
 _CONFIRM_WORDS = {"ок", "ok", "да", "верно", "всё верно", "все верно", "подтверждаю"}
 _AMOUNT_RE = re.compile(r"(\d[\d\s]*)([.,]\d{1,2})?\s*(€|eur|евро|₽|руб\.?|рублей|р\.?)?", re.IGNORECASE)
 _QUESTION_RE = re.compile(r"Вопрос от .+ \(id (\d+)\):")
+_WARNING_VALUE_RE = re.compile(r"\s*\(сейчас: .*\)$", re.DOTALL)  # the value a validation warning quotes
 _ASK_ADMIN_ROW = [{"text": f"Передать вопрос {ADMIN_TELEGRAM_TAG}", "data": "ask:admin"}]
 _UPDATE_PROMPT = ("Пришлите сами новые реквизиты в свободной форме — например, "
                   "«IBAN DE00…, BIC XXXXXXXX» или «счёт 4081…, БИК 0445…».\n\n"
@@ -427,7 +429,17 @@ class ContractorHandlers:
         flow = flow or ("claim_stub" if fsm_data.get("claiming_stub_id")
                         else "change_type" if fsm_data.get("changing_type_id") else "registration")
         fields.setdefault("contractor_id", fsm_data.get("claiming_stub_id") or fsm_data.get("changing_type_id"))
-        DbGateway().log_registration_step(ctx["user_id"], flow, step, **fields)
+        try:  # metrics never fail a registration: the contractor may already be saved
+            DbGateway().log_registration_step(ctx["user_id"], flow, step, **fields)
+        except Exception:
+            logger.exception("Registration step %s not logged", step)
+
+    def _mark_final_parse(self, validation_id):
+        """The parse a contractor was created from: is_final in its log row."""
+        try:
+            DbGateway().update_metadata(validation_id, {"is_final": True})
+        except Exception:
+            logger.exception("Parse %s not marked final", validation_id)
 
     def _binding_flow(self, contractor):
         return "claim_stub" if contractor.is_stub else "link"
@@ -596,9 +608,16 @@ class ContractorHandlers:
             progress = self._registration_progress(cls, collected, missing, [*blocking, *soft.values()], fsm_data)
             progress["messages"][0]["data"]["can_confirm"] = not missing and not blocking
             self._track(ctx, "data_incomplete", contractor_type=ctype.value,
-                        details={"missing": list(missing), "blocking": blocking, "soft": list(soft.values())})
+                        details=self._incomplete_details(missing, blocking, soft))
             return progress
         return self._complete_registration(collected, ctype, cls, raw_text, ctx)
+
+    def _incomplete_details(self, missing, blocking, soft):
+        """What stopped the registration — field names and warning kinds only, never the contractor's values."""
+        return {"missing": list(missing),
+                "blocking": [_WARNING_VALUE_RE.sub("", w) for w in blocking],
+                "soft": [_WARNING_VALUE_RE.sub("", w) for key, w in soft.items() if key != "llm_comment"],
+                "llm_comment": "llm_comment" in soft}
 
     def _unseen_soft_warnings(self, collected, ctype, llm_comment, shown):
         """Soft warnings (heuristics, LLM comment) are shown once: the contractor may know better."""
@@ -645,8 +664,8 @@ class ContractorHandlers:
         else:
             contractor, secret_code = ContractorFactory().create(collected, ctype, telegram_id, contractors)
         self._track(ctx, "completed", contractor_type=ctype.value, contractor_id=contractor.id, completed=True)
-        if collected.get("_validation_id"):  # the parse this contractor was created from
-            DbGateway().update_metadata(collected["_validation_id"], {"is_final": True})
+        if collected.get("_validation_id"):
+            self._mark_final_parse(collected["_validation_id"])
         sides = self._admin_registration_notify(collected, ctype, raw_text, ctx.get("admin_ids", []))
         messages = [self._registration_complete_msg(cls, collected, secret_code)]
         return self._try_invoice_after_registration(contractor, messages, sides)
@@ -789,8 +808,9 @@ class ContractorHandlers:
         updates = {k: v.strip() for k, v in parsed.items() if k in labels and isinstance(v, str) and v.strip()}
         if not updates:
             return respond([msg("Не нашёл в сообщении новых реквизитов. " + _UPDATE_PROMPT)])
-        on_file = {"swift": contractor.swift} if isinstance(contractor, GlobalContractor) else {}
-        warnings = validate_contractor_fields({**on_file, **updates}, contractor.type)
+        warnings = validate_contractor_fields(updates, contractor.type)
+        if isinstance(contractor, GlobalContractor) and not needs_swift({"swift": contractor.swift, **updates}):
+            warnings = [w for w in warnings if w != SWIFT_NEEDED]  # the SWIFT on file covers the new account
         if warnings:
             return respond([msg("Ничего не изменил — проверьте данные и пришлите ещё раз:\n"
                                 + "\n".join(f"  ⚠ {w}" for w in warnings))])

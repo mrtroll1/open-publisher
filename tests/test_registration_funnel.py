@@ -79,6 +79,19 @@ def test_registration_without_iban_waits_for_swift(mock_parser_cls, registration
 @patch(f"{MOD}.RegistrationParser")
 @patch(f"{MOD}.load_all_contractors", return_value=[])
 @patch(f"{MOD}.find_contractor_by_telegram_id")
+def test_update_is_not_blocked_by_an_odd_swift_on_file(mock_find, _, mock_parser_cls, mock_update):
+    mock_find.return_value = _global_contractor(swift="044525225")  # a Russian BIK saved long ago
+    mock_parser_cls.return_value.parse.return_value = {"email": "new@mail.com"}
+
+    handle("update_data", {"text": "new@mail.com"}, {"user_id": 42})
+
+    mock_update.assert_called_once_with("c1", {"email": "new@mail.com"})
+
+
+@patch(f"{MOD}.update_contractor_fields")
+@patch(f"{MOD}.RegistrationParser")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id")
 def test_update_to_non_iban_account_needs_swift(mock_find, _, mock_parser_cls, mock_update):
     mock_find.return_value = _global_contractor()
     mock_parser_cls.return_value.parse.return_value = {"bank_account": "0011223344"}
@@ -162,6 +175,62 @@ def test_completed_registration_is_logged_and_marks_the_final_parse(
     registration_db.log_registration_step.assert_called_once_with(
         42, "registration", "completed", contractor_type="global", contractor_id="c7", completed=True)
     registration_db.update_metadata.assert_called_once_with("msg-1", {"is_final": True})
+
+
+@patch(f"{MOD}.load_invoices", return_value=[])
+@patch(f"{MOD}.InvoiceService")
+@patch(f"{MOD}.ContractorFactory.create")
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.RegistrationParser")
+def test_db_failure_does_not_fail_a_saved_registration(
+        mock_parser_cls, _load, mock_create, mock_service, _invoices, registration_db):
+    """The contractor is already in the sheet: an error here would make a retry create a second one."""
+    mock_parser_cls.return_value.parse.return_value = {**GLOBAL, "_validation_id": "msg-1"}
+    mock_parser_cls.return_value.translate_name.return_value = ""
+    mock_create.return_value = (_global_contractor(id="c7"), "code")
+    mock_service.return_value.prepare_unpaid.return_value = None
+    registration_db.log_registration_step.side_effect = RuntimeError("db down")
+    registration_db.update_metadata.side_effect = RuntimeError("db down")
+    fsm = {"contractor_type": "global", "collected_data": {}}
+
+    result = handle("data_input", {"text": "мои данные"}, {"user_id": 42, "fsm_data": fsm})
+
+    assert result["messages"][0]["data"]["type"].value == "registration_complete"
+    assert result["fsm_state"] is None  # no longer waiting for data — «да» again cannot register twice
+    mock_create.assert_called_once()
+
+
+@patch(f"{MOD}.load_all_contractors", return_value=[])
+@patch(f"{MOD}.find_contractor_by_telegram_id", return_value=None)
+def test_db_failure_does_not_stop_a_step(_find, _load, registration_db):
+    registration_db.log_registration_step.side_effect = RuntimeError("db down")
+
+    result = handle("start_callback", {}, {"user_id": 42})
+
+    assert result["fsm_state"] == "lookup"
+
+
+@patch(f"{MOD}.RegistrationParser")
+def test_logged_details_hold_no_contractor_values(mock_parser_cls, registration_db):
+    sent = {"name_ru": "Иванов Иван Иванович", "passport_series": "50", "passport_number": "528914",
+            "inn": "5401378349", "address": "Новосибирск, ул. Давыдова, 1", "email": "ivanov-at-mail",
+            "bank_name": "Сбербанк", "bank_account": "408178106440578", "bik": "04500464",
+            "comment": "Иванов Иван — возможно, опечатка в ИНН 5401378349"}
+    mock_parser_cls.return_value.parse.return_value = dict(sent)
+    fsm = {"contractor_type": "самозанятый", "collected_data": {}}
+
+    handle("data_input", {"text": "мои данные"}, {"user_id": 42, "fsm_data": fsm})
+
+    details = registration_db.log_registration_step.call_args.kwargs["details"]
+    assert details == {
+        "missing": ["corr_account"],
+        "blocking": ["Номер счёта должен содержать 20 цифр", "БИК должен содержать 9 цифр",
+                     "Формат email выглядит некорректно"],
+        "soft": ["Серия паспорта РФ — 4 цифры",
+                 "В адресе, возможно, не хватает: почтовый индекс (6 цифр), номер квартиры/офиса"],
+        "llm_comment": True,
+    }
+    assert not [v for v in sent.values() if v in str(details)]
 
 
 @patch(f"{MOD}.bind_telegram_id")

@@ -46,7 +46,6 @@ from backend.commands.process_inbox import InboxWorkflow
 from backend.commands.run_code import _set_retriever
 from backend.commands.support_agent import SupportAgent
 from backend.config import (
-    DATABASE_URL,
     REDEFINE_RO_DB_HOST,
     REDEFINE_RO_DB_NAME,
     REDEFINE_RO_DB_PASS,
@@ -82,6 +81,7 @@ from backend.infrastructure.gateways.yandex_metrica_gateway import YandexMetrica
 from backend.infrastructure.memory.memory_service import MemoryService
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
+from backend.infrastructure.repositories.postgres.readonly_role import readonly_dsn
 
 
 def create_db() -> DbGateway:
@@ -205,12 +205,20 @@ def _create_genai_instances(llm, db, embed, retriever) -> dict:
     }
 
 
+def _agent_db_gateway() -> LocalQueryGateway:
+    """The bot's own database for agent_db, as the read-only role agent_ro — never as the owner.
+
+    Without AGENT_RO_DB_PASSWORD there is no DSN, the gateway is not available and the tool is not registered.
+    """
+    return LocalQueryGateway(readonly_dsn(), name="agent")
+
+
 def _create_query_db_map(llm, query_gateways, db) -> dict:
     query_db_map: dict = {}
     for name, gw in query_gateways.items():
         domain = name.removesuffix("_db")
         query_db_map[name] = QueryDB(llm, gw, db, schema_domain=f"{domain}_db")
-    own_db_gw = LocalQueryGateway(DATABASE_URL, name="agent")
+    own_db_gw = _agent_db_gateway()
     if own_db_gw.available:
         query_db_map["agent_db"] = QueryDB(llm, own_db_gw, db, schema_domain="agent_db")
     return query_db_map

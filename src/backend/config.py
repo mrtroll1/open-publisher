@@ -105,6 +105,9 @@ EMBEDDING_TIMEOUT_SECONDS = _positive_seconds("EMBEDDING_TIMEOUT_SECONDS", 5)
 
 # --- Database ---
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent_dev_pass@db:5432/republic_agent")
+# Password of the read-only role agent_ro (migration 023) that the agent_db tool connects as.
+# Not set — the tool is not registered: it never runs as the DATABASE_URL user, a superuser.
+AGENT_RO_DB_PASSWORD = os.getenv("AGENT_RO_DB_PASSWORD", "")
 
 # --- Email (support inbox via Gmail API) ---
 EMAIL_ADDRESS = os.getenv("EMAIL_ADDRESS", "")

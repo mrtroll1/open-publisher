@@ -419,7 +419,7 @@ def _retriever_without_embeddings():
 
 def test_bot_still_answers_when_embeddings_are_down(fake_llm, caplog):
     retriever, db = _retriever_without_embeddings()
-    fake_llm.enqueue({"reply": "ответ без памяти"})
+    fake_llm.enqueue_tool_response("ответ без памяти", None)
     handle = _make_handler(fake_llm, retriever=retriever)
 
     with caplog.at_level("WARNING"):

@@ -18,6 +18,7 @@ from backend.commands.invoice.service import DeliveryAction, InvoiceService
 from backend.config import ADMIN_TELEGRAM_TAG, PRODUCT_NAME
 from backend.infrastructure.gateways.drive_gateway import DriveGateway
 from backend.infrastructure.gateways.republic_gateway import RepublicGateway
+from backend.infrastructure.repositories.postgres import DbGateway
 from backend.infrastructure.repositories.sheets.contractor_repo import (
     bind_telegram_id,
     change_contractor_type,
@@ -132,7 +133,8 @@ class ContractorHandlers:
         ContractorType.GLOBAL: (
             "Отправьте ваши данные в свободной форме или по пунктам:\n\n"
             "- Полное имя (латиницей)\n- Адрес\n- Email\n"
-            "- Название банка, IBAN или номер счёта, BIC/SWIFT (если есть)\n\n"
+            "- Название банка, IBAN или номер счёта\n"
+            "- BIC/SWIFT — нужен, только если счёт не в формате IBAN\n\n"
             "Можно одним сообщением — я разберусь."
         ),
     }
@@ -153,6 +155,7 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if contractor:
             return self._menu_response(contractor)
+        self._track(ctx, "name_asked")
         return self._greeting()
 
     def menu(self, _payload: Payload, ctx: InteractContext) -> dict:
@@ -168,7 +171,9 @@ class ContractorHandlers:
         query = payload.get("text", "").strip()
         matches = fuzzy_find(query, contractors, threshold=0.6)
         if matches:
+            self._track(ctx, "duplicates_shown")
             return self._suggest_duplicates(matches, query)
+        self._track(ctx, "type_asked")
         return self._start_registration(query)
 
     def dm_text(self, payload: Payload, ctx: InteractContext) -> dict:
@@ -222,6 +227,7 @@ class ContractorHandlers:
             fsm_data["claiming_stub_id"] = prev_fsm["claiming_stub_id"]
         if prev_fsm.get("changing_type_id"):
             fsm_data["changing_type_id"] = prev_fsm["changing_type_id"]
+        self._track(ctx, "data_asked", contractor_type=ctype.value)
         return respond(
             [msg(self._DATA_PROMPTS[ctype])], fsm_state="waiting_data",
             fsm_data=fsm_data,
@@ -310,12 +316,13 @@ class ContractorHandlers:
     def dup_callback(self, payload: Payload, ctx: InteractContext) -> dict:
         callback_data = payload.get("callback_data", "")
         if callback_data == "dup:new":
+            self._track(ctx, "type_asked")
             return respond([self._type_selection_prompt()], fsm_state="waiting_type")
         contractor_id = callback_data.removeprefix("dup:")
         contractor = find_contractor_by_id(contractor_id, load_all_contractors())
         if not contractor:
             return respond([msg("Контрагент не найден.")])
-        return self._verify_or_reject(contractor, ctx["user_id"])
+        return self._verify_or_reject(contractor, ctx)
 
     def esrc_callback(self, payload: Payload, ctx: InteractContext) -> dict:  # noqa: PLR0911
         data = payload.get("callback_data", "").removeprefix("esrc:")
@@ -365,6 +372,7 @@ class ContractorHandlers:
             return respond([msg("Контрагент не найден.")], fsm_state=None)
         if contractor.is_stub:
             return respond([msg("Заглушка не имеет типа.")], fsm_state=None)
+        self._track(ctx, "type_asked", flow="change_type", contractor_id=contractor.id)
         return respond(
             [msg(f"Текущий тип: {contractor.type.value}. Выберите новый тип:"),
              self._type_selection_prompt()],
@@ -412,6 +420,17 @@ class ContractorHandlers:
         return respond([])
 
     # ── Private helpers ──
+
+    def _track(self, ctx, step, *, flow=None, **fields):
+        """Registration funnel: which step this person reached (table registration_steps)."""
+        fsm_data = ctx.get("fsm_data", {})
+        flow = flow or ("claim_stub" if fsm_data.get("claiming_stub_id")
+                        else "change_type" if fsm_data.get("changing_type_id") else "registration")
+        fields.setdefault("contractor_id", fsm_data.get("claiming_stub_id") or fsm_data.get("changing_type_id"))
+        DbGateway().log_registration_step(ctx["user_id"], flow, step, **fields)
+
+    def _binding_flow(self, contractor):
+        return "claim_stub" if contractor.is_stub else "link"
 
     def _get_contractor(self, user_id):
         contractors = load_all_contractors()
@@ -576,6 +595,8 @@ class ContractorHandlers:
             fsm_data = {**fsm_data, "shown_warnings": [*shown, *soft]}
             progress = self._registration_progress(cls, collected, missing, [*blocking, *soft.values()], fsm_data)
             progress["messages"][0]["data"]["can_confirm"] = not missing and not blocking
+            self._track(ctx, "data_incomplete", contractor_type=ctype.value,
+                        details={"missing": list(missing), "blocking": blocking, "soft": list(soft.values())})
             return progress
         return self._complete_registration(collected, ctype, cls, raw_text, ctx)
 
@@ -623,6 +644,9 @@ class ContractorHandlers:
             secret_code = contractor.secret_code
         else:
             contractor, secret_code = ContractorFactory().create(collected, ctype, telegram_id, contractors)
+        self._track(ctx, "completed", contractor_type=ctype.value, contractor_id=contractor.id, completed=True)
+        if collected.get("_validation_id"):  # the parse this contractor was created from
+            DbGateway().update_metadata(collected["_validation_id"], {"is_final": True})
         sides = self._admin_registration_notify(collected, ctype, raw_text, ctx.get("admin_ids", []))
         messages = [self._registration_complete_msg(cls, collected, secret_code)]
         return self._try_invoice_after_registration(contractor, messages, sides)
@@ -685,6 +709,8 @@ class ContractorHandlers:
         sides = [side_msg(admin_id,
                           text=f"Контрагент {contractor.display_name} привязался к Telegram.")
                  for admin_id in ctx.get("admin_ids", [])]
+        self._track(ctx, "type_asked" if contractor.is_stub else "linked", flow=self._binding_flow(contractor),
+                    contractor_id=contractor.id, completed=not contractor.is_stub)
         if contractor.is_stub:
             return respond([
                 msg(f"Отлично! Вы привязаны как {contractor.display_name}."),
@@ -763,7 +789,8 @@ class ContractorHandlers:
         updates = {k: v.strip() for k, v in parsed.items() if k in labels and isinstance(v, str) and v.strip()}
         if not updates:
             return respond([msg("Не нашёл в сообщении новых реквизитов. " + _UPDATE_PROMPT)])
-        warnings = validate_contractor_fields(updates, contractor.type)
+        on_file = {"swift": contractor.swift} if isinstance(contractor, GlobalContractor) else {}
+        warnings = validate_contractor_fields({**on_file, **updates}, contractor.type)
         if warnings:
             return respond([msg("Ничего не изменил — проверьте данные и пришлите ещё раз:\n"
                                 + "\n".join(f"  ⚠ {w}" for w in warnings))])
@@ -849,11 +876,12 @@ class ContractorHandlers:
         if set(draft.article_ids) <= of_month:
             delete_invoice(contractor.id, month)
 
-    def _verify_or_reject(self, contractor, user_id):
-        if contractor.telegram and contractor.telegram != str(user_id):
+    def _verify_or_reject(self, contractor, ctx):
+        if contractor.telegram and contractor.telegram != str(ctx["user_id"]):
             return respond([msg(
                 f"{contractor.display_name} уже привязан к другому аккаунту Telegram. "
                 f"Обратитесь к {ADMIN_TELEGRAM_TAG}, если это ошибка.")])
+        self._track(ctx, "code_asked", flow=self._binding_flow(contractor), contractor_id=contractor.id)
         return respond(
             [msg(f"✓ {contractor.display_name}"),
              msg(f"Введите секретный код для {contractor.display_name}. "

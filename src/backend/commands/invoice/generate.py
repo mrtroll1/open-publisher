@@ -132,7 +132,7 @@ class GenerateInvoice:
             "{{ADDRESS}}": contractor.address,
             "{{BANK}}": contractor.bank_name,
             "{{IBAN}}": contractor.bank_account,
-            "{{BIC_SWIFT}}": contractor.swift,
+            "{{BIC_SWIFT}}": contractor.swift or "N/A",  # paid by IBAN: no empty line in the proforma
             "{{NUM_ARTICLES}}": str(len(articles)),
             "{{AMOUNT}}": f"{invoice.amount:.2f}",
             "{{CURRENCY}}": invoice.currency.value,

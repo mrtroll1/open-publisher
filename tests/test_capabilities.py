@@ -180,6 +180,17 @@ def test_tool_is_fully_described(tool):
         assert tool.slash_command in {c.name for c in DECLARED}, "slash_command указывает на несуществующую команду"
 
 
+@pytest.mark.parametrize("tool", [t for t in TOOLS if t.nl_routable], ids=lambda t: t.name)
+def test_router_can_fill_tool_arguments(tool):
+    """Роутер либо отдаёт инструменту текст целиком (nl_param), либо выполняет его читающие действия."""
+    properties = tool.parameters.get("properties", {})
+    if tool.nl_param in properties or not properties:
+        return
+    assert tool.nl_actions, "инструменту с action нужны nl_actions — что роутер может выполнить сразу"
+    assert tool.nl_actions <= set(properties["action"]["enum"])
+    assert tool.nl_format, "результат прямого вызова нужно показать текстом — nl_format"
+
+
 def test_router_prompt_mentions_only_routable_tools():
     template = (SRC / "backend" / "templates" / "chat" / "classify-command.md").read_text()
     routable = {t.name for t in TOOLS if t.nl_routable} | {"conversation"}
@@ -205,7 +216,7 @@ def test_every_scenario_is_a_real_interaction():
 
 def test_agent_context_lists_commands_tools_and_contractor_actions():
     section = capabilities.for_prompt(TOOLS, "/health — Проверить доступность сайтов и сервисов")
-    prompt = build_system_prompt({}, "", "", "", capabilities=section)
+    prompt = build_system_prompt({}, "", "", capabilities=section)
 
     assert "/health — Проверить доступность сайтов и сервисов" in prompt
     for tool in capabilities.nl_tools(TOOLS):

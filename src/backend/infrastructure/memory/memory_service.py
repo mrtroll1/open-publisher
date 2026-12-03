@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
+from backend.infrastructure.gateways.embedding_gateway import (
+    SEARCH_UNAVAILABLE,
+    EmbeddingGateway,
+    MemoryUnavailableError,
+    embed_for_write,
+    embed_or_none,
+)
 from backend.infrastructure.memory.retriever import KnowledgeRetriever
 from backend.infrastructure.repositories.postgres import DbGateway
 
@@ -38,7 +44,10 @@ class MemoryService:
     def recall(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
                environment: str | None = None, domain: str | None = None,
                limit: int = 5) -> list[dict]:
-        embedding = self._embed.embed_one(query)
+        embedding = embed_or_none(self._embed, query, "memory recall")
+        if embedding is None:
+            # An empty list would read as "nothing is known".
+            raise MemoryUnavailableError(SEARCH_UNAVAILABLE)
         entries = self._db.search_knowledge(
             embedding, role=role, user_id=user_id, environment=environment,
             domain=domain, limit=limit,
@@ -143,7 +152,7 @@ class MemoryService:
         return self._db.get_knowledge_entry(entry_id)
 
     def update_entry(self, entry_id: str, content: str) -> bool:
-        embedding = self._embed.embed_one(content)
+        embedding = embed_for_write(self._embed, content)
         return self._db.update_knowledge_entry(entry_id, content, embedding)
 
     def deactivate_entry(self, entry_id: str) -> bool:

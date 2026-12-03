@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from backend.brain.tool import Tool, ToolContext
+from backend.infrastructure.gateways.embedding_gateway import SEARCH_UNAVAILABLE
 
 
 def make_search_tool(retriever) -> Tool:
@@ -10,10 +11,13 @@ def make_search_tool(retriever) -> Tool:
         role = ctx.user.get("role", "user") if ctx.user else "user"
         user_id = ctx.user.get("id") if ctx.user else None
         env_name = ctx.env.get("name")
-        text = retriever.retrieve(
+        entries = retriever.search_or_none(
             query, role=role, user_id=user_id, environment=env_name, domain=domain,
         )
-        return {"results": text}
+        if entries is None:
+            # Empty results alone would make the model answer that nothing is known.
+            return {"results": "", "warning": SEARCH_UNAVAILABLE}
+        return {"results": retriever.format(entries)}
 
     return Tool(
         name="search",

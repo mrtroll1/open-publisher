@@ -4,6 +4,7 @@ import logging
 
 from backend.brain.prompt_loader import load_template
 from backend.brain.tool import Tool, ToolContext
+from backend.infrastructure.gateways.embedding_gateway import MemoryUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +25,12 @@ def make_teach_tool(classify_teaching, memory, llm) -> Tool:
         domain = classified["domain"]
         tier = classified.get("tier", "specific")
         visibility = classified.get("visibility", "public")
-        entry_id = memory.teach(content, domain, tier, visibility=visibility,
-                                expires_at=classified.get("expires_at"))
+        try:
+            entry_id = memory.teach(content, domain, tier, visibility=visibility,
+                                    expires_at=classified.get("expires_at"))
+        except MemoryUnavailableError as e:
+            # "text" is what the bot shows when the tool was routed from a plain message.
+            return {"error": str(e), "text": str(e)}
         return {
             "confirmation": "Запомнил!",
             "entry_id": entry_id, "domain": domain, "tier": tier,

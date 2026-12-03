@@ -142,3 +142,24 @@ def test_get_rate_missing(mock_get_rate, mock_find, *_):
 
     assert "result" in result
     assert "не задана" in result["result"]
+
+
+# ── Text for a direct (router) call ─────────────────────────────────
+
+
+def test_format_lookup_lists_matches():
+    fmt = make_contractors_tool().nl_format
+    result = {"contractors": [
+        {"id": "c1", "name": "Иван Иванов", "type": "самозанятый", "score": 0.9},
+        {"id": "c2", "name": "Иванова Анна", "type": "stub", "score": 0.6},
+    ]}
+
+    assert fmt(result) == "• Иван Иванов — самозанятый (c1)\n• Иванова Анна — stub (c2)"
+
+
+def test_format_rate_and_plain_answers():
+    fmt = make_contractors_tool().nl_format
+
+    assert fmt({"contractor": "Иван Иванов", "eur": 150, "rub": 0}) == "Ставка за статью у Иван Иванов: EUR 150, RUB 0"
+    assert fmt({"result": "Контрагент не найден", "suggestions": []}) == "Контрагент не найден"
+    assert fmt({"error": "Нужно указать name"}) == "Нужно указать name"

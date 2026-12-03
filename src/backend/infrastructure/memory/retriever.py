@@ -3,7 +3,7 @@ import threading
 import time
 
 from backend.config import SUBSCRIPTION_SERVICE_URL
-from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway
+from backend.infrastructure.gateways.embedding_gateway import EmbeddingGateway, embed_for_write, embed_or_none
 from backend.infrastructure.memory.prices import subscription_prices
 from backend.infrastructure.repositories.postgres import DbGateway
 
@@ -58,7 +58,19 @@ class KnowledgeRetriever:
     def search(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
                environment: str | None = None, domain: str | None = None,
                limit: int = 5, min_similarity: float = 0.6) -> list[dict]:
-        embedding = self._embed.embed_one(query)
+        """Nothing is found while embeddings are down: core and meta knowledge still come from the DB."""
+        return self.search_or_none(
+            query, role=role, user_id=user_id, environment=environment,
+            domain=domain, limit=limit, min_similarity=min_similarity,
+        ) or []
+
+    def search_or_none(self, query: str, *, role: str = "admin", user_id: str | None = None,  # noqa: PLR0913
+                       environment: str | None = None, domain: str | None = None,
+                       limit: int = 5, min_similarity: float = 0.6) -> list[dict] | None:
+        """None when the search could not run, as opposed to an empty list when nothing matched."""
+        embedding = embed_or_none(self._embed, query, "knowledge search")
+        if embedding is None:
+            return None
         entries = self._db.search_knowledge(
             embedding, role=role, user_id=user_id, environment=environment,
             domain=domain, limit=limit,
@@ -80,7 +92,7 @@ class KnowledgeRetriever:
               visibility: str = "public",
               environment_id: str | None = None,
               source_type: str = "") -> str:
-        embedding = self._embed.embed_one(text)
+        embedding = embed_for_write(self._embed, text)
         by_url = self._db.find_by_source_url(source_url) if source_url else None
         if by_url:
             self._db.update_knowledge_entry(by_url["id"], text, embedding)

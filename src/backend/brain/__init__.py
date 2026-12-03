@@ -55,14 +55,17 @@ class Brain:
         if progress:
             progress.emit("route", "Классифицирую запрос")
         reply_context = kwargs.get("reply_to_text", "")
-        tool = self.router.route(input, auth.tools, reply_context=reply_context)
-        if tool is None:
+        route = self.router.route(input, auth.tools, reply_context=reply_context)
+        if route is None:
             # Conversation mode — ReAct loop with conversational tools
             return current_links(self._conversation_fn(input, auth, **kwargs))
         if progress:
-            progress.emit("tool", f"Вызываю {tool.name}")
+            progress.emit("tool", f"Вызываю {route.tool.name}")
             auth.ctx.progress = progress
-        return current_links(tool.execute({tool.nl_param: input}, auth.ctx))
+        result = route.tool.execute(route.args, auth.ctx)
+        if route.tool.nl_format:
+            return current_links({"text": route.tool.nl_format(result)})
+        return current_links(result)
 
     def process_command(self, command: str, args: str, environment_id: str, user_id: str) -> Any:
         auth = self.authorizer.authorize(environment_id, user_id)

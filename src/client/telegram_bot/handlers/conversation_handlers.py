@@ -55,7 +55,7 @@ async def _handle_nl_reply(message: types.Message, state: FSMContext) -> bool:
     thinking: ThinkingMessage | None = None
     try:
         thinking, result = await stream_with_thinking(message, thinking,
-            input=message.text, chat_id=message.chat.id,
+            input=message.text,
             reply_to_message_id=reply.message_id, reply_to_text=reply.text or "")
         answer, parent_id, run_id = _extract_result_fields(result)
         sent = await _finish_thinking(thinking, message, answer, reply_to_message_id=message.message_id)
@@ -85,6 +85,7 @@ async def stream_with_thinking(message, thinking, **kwargs):
     result = await backend_client.process_stream(
         environment_id=str(message.chat.id),
         user_id=str(message.from_user.id),
+        chat_id=message.chat.id,  # the assistant reads this chat's last turns as history
         commands=commands.menu(is_admin=is_admin(message.from_user.id)),
         on_progress=_on_progress, **kwargs)
     return thinking, result
@@ -218,6 +219,9 @@ async def cmd_teach(message: types.Message, _state: FSMContext) -> None:
         logger.exception("Failed to store teaching")
         await message.answer("Не удалось сохранить.")
         return
+    if result.get("error"):
+        await message.answer(result["error"])
+        return
     confirmation = result.get("confirmation", "Запомнил!")
     domain = result.get("domain", "?")
     tier = result.get("tier", "?")
@@ -347,9 +351,11 @@ async def handle_kedit_reply(message: types.Message) -> bool:
 
     try:
         found = await backend_client.update_entry(entry_id, new_content)
-    except Exception:
+    except Exception as e:
         logger.exception("Failed to edit knowledge entry")
-        await message.answer(replies.knowledge.not_found)
+        # The backend says why, e.g. memory is unavailable.
+        known = isinstance(e, backend_client.BackendError)
+        await message.answer(str(e) if known else replies.knowledge.not_found)
         return True
     if not found:
         await message.answer(replies.knowledge.not_found)
@@ -371,6 +377,10 @@ async def cmd_ksearch(message: types.Message, _state: FSMContext) -> None:
     query = args[1].strip()
     try:
         results = await backend_client.memory_search(query)
+    except backend_client.BackendError as e:
+        logger.warning("Knowledge search failed: %s", e)
+        await message.answer(str(e))
+        return
     except Exception:
         logger.exception("Knowledge search failed")
         await message.answer("Ошибка поиска.")

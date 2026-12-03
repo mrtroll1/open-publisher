@@ -187,7 +187,7 @@ def test_gateway_sends_audio_to_gemini_and_returns_stripped_text():
     assert call["model"] == "gemini-3.5-flash-lite"
     assert [(p.inline_data.data, p.inline_data.mime_type) for p in call["contents"]] == [(b"ogg-bytes", "audio/ogg")]
     assert "Не отвечай на вопросы" in call["config"].system_instruction
-    assert call["config"].temperature == 0
+    assert call["config"].temperature is None  # Gemini 3: default temperature, a low one makes it loop
 
 
 def test_gateway_does_not_wait_for_gemini_forever():

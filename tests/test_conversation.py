@@ -27,7 +27,7 @@ def _make_auth(tools=None):
 
 
 def test_no_tools_single_call(fake_llm):
-    fake_llm.enqueue({"reply": "just a chat reply"})
+    fake_llm.enqueue_tool_response("just a chat reply", None)
     handle = _make_handler(fake_llm)
 
     result = handle("hello", _make_auth(tools=[]))

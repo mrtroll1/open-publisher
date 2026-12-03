@@ -210,10 +210,10 @@ def _build_nl_kwargs(clean_text: str, message: types.Message, *, is_reply_to_bot
         "input": input_text,
         "environment_id": str(message.chat.id),
         "user_id": str(message.from_user.id),
+        "chat_id": message.chat.id,  # history is this chat's, whoever of its members asks
         "commands": menu(is_admin=is_admin(message.from_user.id), in_group=True),
     }
     if is_reply_to_bot and reply:
-        kwargs["chat_id"] = message.chat.id
         kwargs["reply_to_message_id"] = reply.message_id
         kwargs["reply_to_text"] = reply.text or ""
     return kwargs

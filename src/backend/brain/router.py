@@ -1,32 +1,85 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from backend.brain.base_genai import BaseGenAI
 from backend.brain.tool import Tool
 from backend.infrastructure.gateways.claude_gateway import ClaudeGateway
+
+
+@dataclass(frozen=True)
+class Route:
+    """Routing decision: the tool and the arguments it is called with."""
+    tool: Tool
+    args: dict
+
+
+def _properties(tool: Tool) -> dict:
+    return tool.parameters.get("properties", {})
+
+
+def _takes_text(tool: Tool) -> bool:
+    """The tool takes the user's message as is, in its nl_param."""
+    return tool.nl_param in _properties(tool)
+
+
+def _command_desc(tool: Tool) -> str:
+    """Tool line for the classifier; arguments are listed only when it has to fill them in."""
+    line = f"- **{tool.name}** -- {tool.description}"
+    if _takes_text(tool) or not _properties(tool):
+        return line
+    required = tool.parameters.get("required", [])
+    params = []
+    for name, schema in _properties(tool).items():
+        kind = " | ".join(schema.get("enum", [])) or schema.get("type", "string")
+        mark = ", обязательный" if name in required else ""
+        params.append(f"  - `{name}` ({kind}{mark}) -- {schema.get('description', '')}")
+    return "\n".join([line, "  Аргументы:", *params])
+
+
+def _tool_args(tool: Tool, text: str, classified: object) -> dict | None:
+    """Arguments for the tool, or None when the router may not run it directly.
+
+    A tool with actions runs from the router only for its nl_actions (read-only ones);
+    anything else, or no action at all, is left to the conversation.
+    """
+    if _takes_text(tool):
+        return {tool.nl_param: text}
+    if not _properties(tool):
+        return {}
+    if not isinstance(classified, dict):
+        return None
+    args = {k: v for k, v in classified.items() if k in _properties(tool) and v not in (None, "")}
+    action = args.get("action")
+    if not isinstance(action, str) or action not in tool.nl_actions:
+        return None
+    return args
 
 
 class Router(BaseGenAI):
     def __init__(self, llm: ClaudeGateway):
         super().__init__(llm)
 
-    def route(self, input: str, tools: list[Tool], *, reply_context: str = "") -> Tool | None:
-        """Classify NL input to a tool, or None for conversation mode."""
+    def route(self, input: str, tools: list[Tool], *, reply_context: str = "") -> Route | None:
+        """Classify NL input to a tool with its arguments, or None for conversation mode."""
         routable = [t for t in tools if t.nl_routable]
         if not routable:
             return None
         context = {"tools": routable, "reply_context": reply_context}
         result = self.run(input, context)
-        tool_name = result.get("command", "")
-        if tool_name == "conversation":
+        tool = next((t for t in routable if t.name == result.get("command", "")), None)
+        if tool is None:
             return None
-        return next((t for t in routable if t.name == tool_name), None)
+        args = _tool_args(tool, input, result.get("args"))
+        if args is None:
+            return None
+        return Route(tool, args)
 
     def _pick_template(self, _input: str, _context: dict) -> str:
         return "chat/classify-command.md"
 
     def _build_context(self, input: str, context: dict) -> dict:
-        tools = context["tools"]
-        commands_desc = "\n".join(f"- **{t.name}** -- {t.description}" for t in tools)
+        commands_desc = "\n".join(_command_desc(t) for t in context["tools"])
         reply = context.get("reply_context", "")
         ctx = f"Это ответ на сообщение: «{reply[:200]}»" if reply else ""
         return {"COMMANDS": commands_desc, "TEXT": input, "CONTEXT": ctx}

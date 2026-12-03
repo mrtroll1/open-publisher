@@ -25,6 +25,6 @@ class TranscriptionGateway:
         response = client.models.generate_content(
             model=self._model,
             contents=[types.Part.from_bytes(data=audio, mime_type=mime_type)],
-            config=types.GenerateContentConfig(system_instruction=_INSTRUCTION, temperature=0),
+            config=types.GenerateContentConfig(system_instruction=_INSTRUCTION),
         )
         return (response.text or "").strip()

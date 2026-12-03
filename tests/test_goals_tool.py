@@ -1,5 +1,7 @@
 """Tests for the goals tool (make_goals_tool)."""
 
+from datetime import UTC, datetime
+
 from backend.brain.tool import ToolContext
 from backend.brain.tools.goals import make_goals_tool
 
@@ -105,3 +107,33 @@ def test_launch_missing_title(fake_db, fake_llm):
     tool = make_goals_tool(fake_db, fake_llm)
     result = tool.fn({"action": "launch"}, _ctx())
     assert "error" in result
+
+
+# ── Text for a direct (router) call ─────────────────────────────────
+
+
+def test_format_goal_list(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
+    assert tool.nl_format(tool.fn({"action": "list"}, _ctx())) == "Целей нет"
+
+    fake_db.create_goal("Запустить рассылку", priority=1, deadline=datetime(2026, 12, 31, tzinfo=UTC))
+    fake_db.create_goal("Обновить сайт", priority=2)
+
+    assert tool.nl_format(tool.fn({"action": "list"}, _ctx())) == (
+        "• Запустить рассылку — active, приоритет 1, до 2026-12-31\n"
+        "• Обновить сайт — active, приоритет 2"
+    )
+
+
+def test_list_ignores_status_that_is_not_a_goal_status(fake_db, fake_llm):
+    tool = make_goals_tool(fake_db, fake_llm)
+    active = fake_db.create_goal("Активная")
+    paused = fake_db.create_goal("На паузе")
+    fake_db.update_goal(paused["id"], status="paused")
+
+    def listed(status):
+        return {g["id"] for g in tool.fn({"action": "list", "status": status}, _ctx())["goals"]}
+
+    assert listed("paused") == {paused["id"]}
+    assert listed("активные") == {active["id"], paused["id"]}
+    assert listed(["active"]) == {active["id"], paused["id"]}

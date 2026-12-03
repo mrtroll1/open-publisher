@@ -49,6 +49,7 @@ from backend.interact.helpers import (
     respond,
     side_msg,
 )
+from backend.interact.images import UnreadableImageError, images_to_pdf, is_image
 from backend.models import (
     CONTRACTOR_CLASS_BY_TYPE,
     ArticleEntry,
@@ -97,11 +98,14 @@ MENU_ACTIONS = (
 
 # Что подрядчик может без команд и кнопок: действие interact → описание для /menu и контекста агента
 SCENARIOS = {
-    "document": "Прислать файл или фото — подписанный PDF сохраню и передам администратору, "
-                "от самозанятого приму как чек",
+    "document": "Прислать файл или фото — подписанный документ (PDF или фото страницы, из фото сам сделаю PDF) "
+                "сохраню и передам администратору, от самозанятого приму как чек",
     "receipt_link": "Самозанятым: прислать ссылку на чек из «Мой налог» — сохраню к счёту",
     "dm_text": "Написать вопрос текстом — сам не отвечаю, но передам администратору",
 }
+
+
+_NOT_SIGNED = "no"  # signed:no — the photo is not a signed document
 
 
 def _is_confirm(text: str) -> bool:
@@ -374,10 +378,23 @@ class ContractorHandlers:
         )
 
     def document(self, payload: Payload, ctx: InteractContext) -> dict:
-        user_id = ctx["user_id"]
-        contractor, _ = self._get_contractor(user_id)
+        contractor, _ = self._get_contractor(ctx["user_id"])
+        try:
+            return self._accept_document(contractor, payload, ctx)
+        except UnreadableImageError:
+            return respond([msg("Не получилось открыть это изображение: файл повреждён или слишком большой. "
+                               "Пришлите, пожалуйста, другое фото или PDF.\n\n"
+                               f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
+
+    def _accept_document(self, contractor, payload: Payload, ctx: InteractContext) -> dict:
+        is_photo = bool(payload.get("file_b64")) and is_image(payload.get("mime", ""), payload.get("filename", ""))
+        # GlobalContractor: a photo of the signed page, saved once the contractor confirms
+        if isinstance(contractor, GlobalContractor) and is_photo:
+            return self._signed_photo(contractor, payload)
         # Samozanyaty: receipt upload
         if isinstance(contractor, SamozanyatyContractor) and payload.get("file_b64"):
+            if is_photo and payload.get("more_files_b64"):  # an album is one receipt, a page per photo
+                payload = {**payload, "file_b64": self._photos_pdf_b64(payload), "mime": "application/pdf"}
             return self._handle_receipt_upload(contractor, payload, ctx)
         # GlobalContractor: signed PDF upload
         drive_link = self._handle_pdf_upload(contractor, payload, ctx.get("progress"))
@@ -386,8 +403,11 @@ class ContractorHandlers:
         return self._document_received(contractor, drive_link, ctx)
 
     def signed_month_callback(self, payload: Payload, ctx: InteractContext) -> dict:
-        """The contractor said which of several sent documents the signed PDF belongs to."""
+        """The contractor said which sent document the file belongs to, or that the photo is not a signed one."""
         month = payload.get("callback_data", "").removeprefix("signed:")
+        if month == _NOT_SIGNED:
+            return respond([msg("Хорошо, фото не сохраняю. Если у вас вопрос — напишите его текстом, "
+                               "я передам администратору.")], fsm_data={})
         contractor, _ = self._get_contractor(ctx["user_id"])
         pending = ctx.get("fsm_data", {}).get("pending_signed")
         if not contractor or not pending:
@@ -406,7 +426,7 @@ class ContractorHandlers:
         contractor, _ = self._get_contractor(ctx["user_id"])
         if isinstance(contractor, GlobalContractor):
             return respond([msg(
-                "Мы ожидаем от вас подписанный PDF-документ. "
+                "Мы ожидаем от вас подписанный документ — PDF или фото подписанной страницы. "
                 "Пожалуйста, отправьте его в этот чат.\n\n"
                 f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         return respond([])
@@ -865,9 +885,35 @@ class ContractorHandlers:
         if not isinstance(contractor, GlobalContractor) or not payload.get("file_b64"):
             return None
         if not payload.get("mime", "").endswith("/pdf"):
-            return respond([msg("Пожалуйста, отправьте подписанный документ в формате PDF.\n\n"
+            return respond([msg("Пожалуйста, отправьте подписанный документ в формате PDF или фотографией.\n\n"
                                f"Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
         return self._upload_signed_pdf(contractor, payload, progress)
+
+    def _signed_photo(self, contractor, payload: Payload) -> dict:
+        """A photo of the signed page is as good as a PDF: nobody should have to convert it by hand.
+
+        But a photo can be anything — a screenshot, a question — so nothing is saved or marked signed
+        until the contractor confirms which document it is. No document awaiting a signature: nothing to save.
+        """
+        sent = self._sent_invoices(contractor.id)
+        if not sent:
+            return respond([msg(
+                "Сейчас у вас нет документа, ожидающего подписи, поэтому фото я не сохранил.\n\n"
+                "Подписанный документ можно прислать сюда в PDF или фотографией — после того как получите его "
+                f"на подпись. Если возникли вопросы — напишите {ADMIN_TELEGRAM_TAG}.")])
+        pending = {"file_b64": self._photos_pdf_b64(payload), "filename": f"{contractor.display_name}+Signed.pdf"}
+        no = [{"text": "Нет", "data": f"signed:{_NOT_SIGNED}"}]
+        if len(sent) > 1:
+            return self._ask_signed_month(contractor, sent, pending, extra_row=no)
+        month = sent[0].month
+        return respond([msg(f"Это подписанный документ за {month}?",
+                            keyboard=[[{"text": "Да", "data": f"signed:{month}"}], no])],
+                       fsm_data={"pending_signed": pending})
+
+    @staticmethod
+    def _photos_pdf_b64(payload: Payload) -> str:
+        pages = (payload["file_b64"], *(payload.get("more_files_b64") or []))
+        return base64.b64encode(images_to_pdf([base64.b64decode(page) for page in pages])).decode()
 
     def _upload_signed_pdf(self, contractor, payload, progress):
         """The signed PDF belongs to the proforma we sent, not to whatever month is 'previous' today."""
@@ -883,9 +929,11 @@ class ContractorHandlers:
                        if i.contractor_id == contractor_id and i.status == InvoiceStatus.SENT),
                       key=lambda i: i.month)
 
-    def _ask_signed_month(self, contractor, sent, pending: dict) -> dict:
+    def _ask_signed_month(self, contractor, sent, pending: dict, extra_row: list | None = None) -> dict:
         buttons = [[{"text": f"{i.month} — {fmt_money(int(i.amount), contractor)}", "data": f"signed:{i.month}"}]
                    for i in sent]
+        if extra_row:
+            buttons.append(extra_row)
         return respond([msg("У вас несколько документов на подписи. К какому относится этот файл?", keyboard=buttons)],
                        fsm_data={"pending_signed": pending})
 

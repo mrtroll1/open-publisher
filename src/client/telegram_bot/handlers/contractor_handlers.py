@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
 from telegram_bot import backend_client, commands
+from telegram_bot.albums import gather_album
 from telegram_bot.bot_helpers import bot, get_admin_ids, is_admin
 from telegram_bot.commands import ALL, COMMANDS, CONTRACTOR, Command
 from telegram_bot.config import BOT_USERNAME
@@ -294,21 +295,30 @@ async def handle_receipt_link(message: types.Message, state: FSMContext) -> None
 
 
 async def handle_receipt_photo(message: types.Message, state: FSMContext) -> None:
-    """Handle photo uploads in DMs — potential receipt from samozanyaty."""
+    """Photos in DMs: a receipt from samozanyaty or a signed page from global. An album is one document."""
     if is_admin(message.from_user.id):
+        return
+    album = await gather_album(message)
+    if not album:
         return
     if await state.get_state() is not None:
         await message.answer("Пожалуйста, отправьте текстовое сообщение.")
         return
-    photo = message.photo[-1]
-    file = await bot.get_file(photo.file_id)
-    data = await bot.download_file(file.file_path)
+    pages = [await _photo_b64(m) for m in album]
     extra = {
-        "file_b64": base64.b64encode(data.read()).decode(),
-        "filename": f"receipt_{photo.file_unique_id}.jpg",
+        "file_b64": pages[0],
+        "filename": f"photo_{album[0].photo[-1].file_unique_id}.jpg",
         "mime": "image/jpeg",
     }
-    await _interact(message, state, "document", extra)
+    if len(pages) > 1:
+        extra["more_files_b64"] = pages[1:]
+    await _interact(album[0], state, "document", extra)
+
+
+async def _photo_b64(message: types.Message) -> str:
+    file = await bot.get_file(message.photo[-1].file_id)
+    data = await bot.download_file(file.file_path)
+    return base64.b64encode(data.read()).decode()
 
 
 async def handle_non_document(message: types.Message, state: FSMContext) -> None:

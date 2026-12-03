@@ -58,7 +58,7 @@ def _all_tools() -> list:
     for name in tools.__all__:
         factory = getattr(tools, name)
         if name == "make_query_db_tools":
-            result.extend(factory({db: MagicMock() for db in ("republic_db", "redefine_db", "agent_db")}))
+            result.extend(factory({db: MagicMock() for db in ("republic_db", "redefine_db", "agent_db")}, MagicMock()))
         else:
             result.append(factory(*[MagicMock() for _ in inspect.signature(factory).parameters]))
     return result
@@ -166,7 +166,7 @@ def test_tool_has_permissions_in_a_migration(tool):
     """Без строки в tool_permissions инструмент не виден никому (так было с get_invoices)."""
     migrations = (SRC / "backend" / "infrastructure" / "repositories" / "postgres" / "migrations").glob("*.sql")
     seeded = "".join(path.read_text() for path in migrations)
-    assert f"('{tool.name}'," in seeded, f"у {tool.name} нет прав: добавьте миграцию в tool_permissions"
+    assert f"'{tool.name}'," in seeded, f"у {tool.name} нет прав: добавьте миграцию в tool_permissions"
 
 
 @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t.name)

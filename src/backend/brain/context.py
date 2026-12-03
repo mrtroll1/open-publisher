@@ -12,6 +12,8 @@ from backend.infrastructure.repositories.postgres import DbGateway
 
 logger = logging.getLogger(__name__)
 
+_MOSCOW = timezone(timedelta(hours=3))  # reports count days and months in Moscow time; no DST there
+
 
 def _parse_meta(raw) -> dict:
     if isinstance(raw, dict):
@@ -58,7 +60,7 @@ _BASE_INSTRUCTIONS = [
     "Если не знаешь ответа — скажи.",
     "Отвечай кратко и по делу.",
     "ФОРМАТ: Telegram. ЗАПРЕЩЕНО: markdown-таблицы (|---|), republic.ru. Для списков данных — нумерованный список. Ссылки на статьи: {site}/posts/<id>.",
-    "НИКОГДА не выдумывай данные. Если инструмент не вернул результат (ошибка, пустой ответ, 'LLM did not produce a query') — сообщи об этом пользователю, но НЕ придумывай заголовки, названия, цифры или другие данные.",
+    "НИКОГДА не выдумывай данные. Если инструмент не вернул результат (ошибка, пустой ответ) — сообщи об этом пользователю, но НЕ придумывай заголовки, названия, цифры или другие данные.",
     "Если спрашивают о твоих прошлых действиях — используй agent_db для поиска в run_logs по run_id из истории. НИКОГДА не выдумывай SQL-запросы или результаты.",
 ]
 
@@ -85,8 +87,8 @@ _DM_ROLE_CONTEXT = {
 
 def build_system_prompt(env: dict, user_context: str, knowledge: str,  # noqa: PLR0913
                         conversation_history: str, goals_summary: str = "", capabilities: str = "") -> str:
-    now = datetime.now(timezone(timedelta(hours=1)))
-    parts = [f"Текущая дата и время: {now.strftime('%Y-%m-%d %H:%M')} (CET)"]
+    now = datetime.now(_MOSCOW)
+    parts = [f"Текущая дата и время: {now.strftime('%Y-%m-%d %H:%M')} (Europe/Moscow)"]
     parts.extend(line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS)
     env_context = env.get("system_context", "")
     if not env_context:

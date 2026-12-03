@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 _MAX_TOKENS = 16000
 _WEB_SEARCH_TOOL = {"type": "web_search_20260209", "name": "web_search", "max_uses": 5}
 _CACHE = {"type": "ephemeral"}
+_SCHEMA_REJECTED = re.compile(r"schema|output_config|format", re.IGNORECASE)  # a 400 about the answer's schema
 _TRUNCATED = "[Ответ обрезан: модель упёрлась в лимит длины.]"
 
 
@@ -116,8 +117,8 @@ class ClaudeGateway:
         messages = [{"role": "user", "content": prompt}]
         try:
             response = self._create("json", model or self._model, messages, **_output_config(effort, schema))
-        except anthropic.BadRequestError:
-            if not schema:
+        except anthropic.BadRequestError as e:
+            if not (schema and _SCHEMA_REJECTED.search(str(e))):
                 raise
             # The API turned the schema down (model or schema limits): the prompt still asks for JSON.
             logger.warning("Structured output rejected, falling back to plain JSON", exc_info=True)

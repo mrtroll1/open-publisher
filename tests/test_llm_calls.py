@@ -13,7 +13,7 @@ from backend.brain import Brain, context
 from backend.brain.authorizer import AuthContext
 from backend.brain.react import ReactLoop, conversation_handler
 from backend.brain.router import Router
-from backend.brain.tool import ToolContext
+from backend.brain.tool import TOOLS, ToolContext
 from backend.commands.llm_spend import LlmSpendMonitor
 from backend.infrastructure import llm_journal
 from backend.infrastructure.gateways.claude_gateway import (
@@ -248,18 +248,75 @@ def test_a_bad_request_is_not_dressed_up_as_an_outage(journal):
     assert journal.notifications == []
 
 
-def test_brain_answers_with_the_explanation_instead_of_failing(fake_db):
+class _Authorizer:
+    def authorize(self, _env, _user):
+        return _auth([])
+
+
+def test_brain_answers_with_the_explanation_marked_as_an_error():
+    """`error` is what keeps the explanation out of the chat history: the bot shows it and does not save it."""
     class DownRouter:
         def route(self, *_args, **_kwargs):
             raise LlmUnavailable("billing", "402")
 
-    class Authorizer:
-        def authorize(self, _env, _user):
-            return _auth([])
-
-    result = Brain(Authorizer(), DownRouter()).process("привет", "env", "user")
+    result = Brain(_Authorizer(), DownRouter()).process("привет", "env", "user")
 
     assert "закончился баланс" in result["reply"]
+    assert result["error"] is True
+
+
+def test_a_real_answer_is_not_marked_as_an_error(fake_llm, fake_db):
+    fake_llm.enqueue({"command": "conversation"})
+    brain = Brain(_Authorizer(), Router(fake_llm),
+                  conversation_fn=conversation_handler(fake_llm, fake_db, FakeRetriever()))
+
+    assert "error" not in brain.process("привет", "env", "user")
+
+
+def test_slash_command_gets_the_same_explanation(monkeypatch):
+    def down(_args, _ctx):
+        raise LlmUnavailable("rate_limit", "429")
+
+    monkeypatch.setitem(TOOLS, "support", make_tool("support", fn=down))
+
+    result = Brain(_Authorizer(), router=None).process_command("support", "вопрос", "env", "user")
+
+    assert "перегружен" in result["reply"]
+    assert result["error"] is True
+
+
+# ── The journal never gets in the way ────────────────────────────────
+
+
+class _BrokenDb:
+    def log_run_step(self, *_args):
+        raise RuntimeError("db is down")
+
+    def notify_once(self, *_args):
+        raise RuntimeError("db is down")
+
+
+def test_answer_survives_a_journal_that_cannot_be_written(monkeypatch):
+    monkeypatch.setattr(llm_journal, "_db", _BrokenDb())
+
+    assert _gateway(_response(text='{"a": 1}')).call("prompt") == {"a": 1}
+
+
+def test_answer_survives_a_failing_run_log(monkeypatch):
+    def broken_log(_type, _content):
+        raise RuntimeError("db is down")
+
+    with llm_journal.attributed_to(broken_log):
+        assert _gateway(_response(text='{"a": 1}')).call("prompt") == {"a": 1}
+
+
+def test_outage_message_survives_a_failed_admin_alert(monkeypatch):
+    monkeypatch.setattr(llm_journal, "_db", _BrokenDb())
+
+    with pytest.raises(LlmUnavailable) as error:
+        _gateway(_api_error(429)).call("prompt")
+
+    assert "перегружен" in error.value.user_message
 
 
 # ── Last ReAct step: no tools instead of a pseudo-system note ────────
@@ -302,15 +359,25 @@ def test_plain_call_sends_no_output_config():
     assert "output_config" not in gateway._client.requests[0]
 
 
+def _bad_request(message):
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    return anthropic.BadRequestError(message, response=httpx2.Response(400, request=request), body=None)
+
+
 def test_rejected_schema_falls_back_to_plain_json():
-    rejected = anthropic.BadRequestError(
-        "output_config.format: unsupported",
-        response=httpx2.Response(400, request=httpx2.Request("POST", "https://api.anthropic.com")), body=None,
-    )
-    gateway = _gateway(rejected, _response(text='```json\n{"a": 1}\n```'))
+    gateway = _gateway(_bad_request("output_config.format: unsupported"), _response(text='```json\n{"a": 1}\n```'))
 
     assert gateway.call("prompt", schema={"type": "object"}) == {"a": 1}
     assert "output_config" not in gateway._client.requests[1]
+
+
+def test_a_bad_request_about_something_else_is_not_retried_without_the_schema():
+    gateway = _gateway(_bad_request("prompt is too long: 1200000 tokens"))
+
+    with pytest.raises(anthropic.BadRequestError):
+        gateway.call("prompt", schema={"type": "object"})
+
+    assert len(gateway._client.requests) == 1
 
 
 def test_router_constrains_the_answer_to_offered_commands_and_declared_arguments():
@@ -355,8 +422,16 @@ def test_cost_counts_cached_input_cheaper_and_cache_writes_dearer():
     row = _usage("claude-opus-5-5", input_tokens=1_000_000, output_tokens=1_000_000,
                  cache_read_input_tokens=1_000_000, cache_creation_input_tokens=1_000_000)
 
-    assert llm_journal.cost_usd(row) == pytest.approx(4 + 20 + 0.4 + 5)
+    assert llm_journal.cost_usd(row) == pytest.approx(4 + 20 + 0.2 + 5)
     assert llm_journal.cost_usd(_usage("some-other-model", input_tokens=5)) is None
+
+
+@pytest.mark.parametrize(("model", "per_million"), [
+    ("claude-opus-5-5", 0.20), ("claude-sonnet-5-5", 0.10), ("claude-fable-5-2", 0.20),
+    ("claude-fable-5-1", 0.25), ("claude-haiku-5-5", 0.01), ("claude-opus-4-8", 0.50),
+])
+def test_cache_reads_are_priced_by_model(model, per_million):
+    assert llm_journal.cost_usd(_usage(model, cache_read_input_tokens=1_000_000)) == pytest.approx(per_million)
 
 
 def test_weekly_summary_goes_out_on_monday_once(fake_db):

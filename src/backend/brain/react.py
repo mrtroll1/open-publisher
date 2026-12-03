@@ -86,6 +86,7 @@ def conversation_handler(
         system_prompt = build_system_prompt(
             auth.ctx.env,
             capabilities=capabilities.for_prompt(auth.tools, commands) if commands else "",
+            agent_db=any(t.name == "agent_db" for t in auth.tools),
         )
         turn_context = build_turn_context(ctx.user_context, ctx.knowledge, ctx.goals_summary)
         conv_tools = [t for t in auth.tools if t.conversational]

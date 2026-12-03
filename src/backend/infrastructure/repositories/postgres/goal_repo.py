@@ -193,12 +193,22 @@ class GoalRepo(BasePostgresRepo):
             )
             return _row_to_dict(cur, cur.fetchone())
 
-    def notified_within(self, type: str, period: timedelta) -> bool:
-        """Was a notification of this type created during the last `period`? Keeps repeats away from the admin."""
+    def notify_once(self, type: str, payload: dict, period: timedelta) -> bool:
+        """Create the notification unless one of this type appeared within `period`; True if created.
+
+        Check and insert are one step under a per-type lock, so two requests failing at the same
+        moment cannot both get through and message the admin twice.
+        """
         with self._cursor() as cur:
             cur.execute(
-                "SELECT 1 FROM notifications WHERE type = %s AND created_at > NOW() - %s LIMIT 1",
-                (type, period),
+                """SELECT pg_advisory_xact_lock(hashtext(%s));
+                   INSERT INTO notifications (type, payload)
+                   SELECT %s, %s::jsonb
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM notifications WHERE type = %s AND created_at > NOW() - %s
+                   )
+                   RETURNING id""",
+                (type, type, json.dumps(payload, ensure_ascii=False), type, period),
             )
             return cur.fetchone() is not None
 

@@ -42,22 +42,18 @@ class LlmSpendMonitor:
         now = now or datetime.now(_MOSCOW)
         rows = self._db.llm_usage_since((now - _WEEK).astimezone(UTC).replace(tzinfo=None))
         total = _total(rows)
-        summary = self._weekly_summary_due(now)
-        if summary:
-            self._db.create_notification("llm_usage_weekly", {"text": self._summary(rows, total)})
-        alert = total > LLM_WEEKLY_SPEND_ALERT_USD and not self._db.notified_within(
-            "llm_spend_alert", timedelta(days=1),
+        summary = self._is_summary_time(now) and self._db.notify_once(
+            "llm_usage_weekly", {"text": self._summary(rows, total)}, timedelta(days=6),
         )
-        if alert:
-            self._db.create_notification("llm_spend_alert", {"text": (
-                f"⚠️ Расход Claude за 7 дней ≈ ${total:.2f} — больше порога ${LLM_WEEKLY_SPEND_ALERT_USD:.0f}.\n"
-                + "\n".join(_model_line(row) for row in rows)
-            )})
+        alert = total > LLM_WEEKLY_SPEND_ALERT_USD and self._db.notify_once("llm_spend_alert", {"text": (
+            f"⚠️ Расход Claude за 7 дней ≈ ${total:.2f} — больше порога ${LLM_WEEKLY_SPEND_ALERT_USD:.0f}.\n"
+            + "\n".join(_model_line(row) for row in rows)
+        )}, timedelta(days=1))
         return {"total_usd": round(total, 2), "summary": summary, "alert": alert}
 
-    def _weekly_summary_due(self, now: datetime) -> bool:
-        monday_morning = now.weekday() == 0 and now.hour >= _SUMMARY_HOUR
-        return monday_morning and not self._db.notified_within("llm_usage_weekly", timedelta(days=6))
+    @staticmethod
+    def _is_summary_time(now: datetime) -> bool:
+        return now.weekday() == 0 and now.hour >= _SUMMARY_HOUR
 
     @staticmethod
     def _summary(rows: list[dict], total: float) -> str:

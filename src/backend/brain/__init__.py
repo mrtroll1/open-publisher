@@ -41,6 +41,14 @@ def current_links(result: Any) -> Any:
     return result
 
 
+def _explained(error: LlmError) -> dict:
+    """No balance, rate limit, outage, refusal: the person gets a plain explanation, not a stack trace.
+
+    `error` tells the bot this is not the assistant's answer: it is shown, but kept out of the chat history.
+    """
+    return {"reply": error.user_message, "error": True}
+
+
 class Brain:
     def __init__(self, authorizer: Authorizer, router: Router,
                  conversation_fn=None):
@@ -52,8 +60,7 @@ class Brain:
         try:
             return self._process(input, environment_id, user_id, **kwargs)
         except LlmError as e:
-            # No balance, rate limit, outage, refusal: the person gets a plain explanation, not a stack trace.
-            return {"reply": e.user_message}
+            return _explained(e)
 
     def _process(self, input: str, environment_id: str, user_id: str, **kwargs) -> Any:
         progress = kwargs.get("progress")
@@ -78,4 +85,7 @@ class Brain:
     def process_command(self, command: str, args: str, environment_id: str, user_id: str) -> Any:
         auth = self.authorizer.authorize(environment_id, user_id)
         tool = TOOLS[command]
-        return current_links(tool.execute({tool.nl_param: args}, auth.ctx))
+        try:
+            return current_links(tool.execute({tool.nl_param: args}, auth.ctx))
+        except LlmError as e:
+            return _explained(e)

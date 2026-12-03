@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -9,6 +10,8 @@ from contextvars import ContextVar
 from datetime import timedelta
 
 from backend.config import LLM_ALERT_INTERVAL_MINUTES, LLM_PRICES_USD_PER_MTOK
+
+logger = logging.getLogger(__name__)
 
 USAGE = "llm_usage"  # run_logs.type
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -39,22 +42,31 @@ def attributed_to(log: Callable[[str, dict], None]) -> Iterator[None]:
 
 
 def record_usage(call: str, response) -> None:
-    content = {"call": call, "model": response.model, "stop_reason": response.stop_reason,
-               **{f: getattr(response.usage, f, None) or 0 for f in TOKEN_FIELDS}}
-    log = _run_log.get()
-    if log:
-        log(USAGE, content)
-    elif _db:
-        _db.log_run_step(str(uuid.uuid4()), 0, USAGE, content)
+    """Best effort: an answer already paid for is not lost because the journal could not be written."""
+    try:
+        content = {"call": call, "model": response.model, "stop_reason": response.stop_reason,
+                   **{f: getattr(response.usage, f, None) or 0 for f in TOKEN_FIELDS}}
+        log = _run_log.get()
+        if log:
+            log(USAGE, content)
+        elif _db:
+            _db.log_run_step(str(uuid.uuid4()), 0, USAGE, content)
+    except Exception:
+        logger.exception("Could not record LLM usage")
 
 
 def report_failure(kind: str, detail: str) -> None:
-    """Tell the admin, at most once per LLM_ALERT_INTERVAL_MINUTES for each kind of failure."""
+    """Tell the admin, at most once per LLM_ALERT_INTERVAL_MINUTES for each kind of failure.
+
+    Best effort: if the database is down too, the caller still gets the plain "service unavailable" error.
+    """
     if not _db:
         return
-    type = f"llm_{kind}"
-    if not _db.notified_within(type, timedelta(minutes=LLM_ALERT_INTERVAL_MINUTES)):
-        _db.create_notification(type, {"text": f"⚠️ {_FAILURES[kind]}\n{detail[:300]}"})
+    try:
+        _db.notify_once(f"llm_{kind}", {"text": f"⚠️ {_FAILURES[kind]}\n{detail[:300]}"},
+                        timedelta(minutes=LLM_ALERT_INTERVAL_MINUTES))
+    except Exception:
+        logger.exception("Could not report the LLM failure to the admin")
 
 
 def cost_usd(row: dict) -> float | None:
@@ -62,11 +74,11 @@ def cost_usd(row: dict) -> float | None:
     price = next((p for prefix, p in LLM_PRICES_USD_PER_MTOK.items() if row["model"].startswith(prefix)), None)
     if price is None:
         return None
-    input_price, output_price = price
-    # Cache reads are billed at about a tenth of the input price, cache writes at 1.25 of it.
+    input_price, output_price, cache_read_price = price
+    # Cache writes (5-minute entries, the only kind used here) are billed at 1.25 of the input price.
     return (
         row["input_tokens"] * input_price
-        + row["cache_read_input_tokens"] * input_price * 0.1
+        + row["cache_read_input_tokens"] * cache_read_price
         + row["cache_creation_input_tokens"] * input_price * 1.25
         + row["output_tokens"] * output_price
     ) / 1_000_000

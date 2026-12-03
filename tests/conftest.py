@@ -179,8 +179,11 @@ class FakeDb:
         self.notifications.append(entry)
         return entry
 
-    def notified_within(self, type: str, period) -> bool:
-        return any(n["type"] == type and n["created_at"] > datetime.now(UTC) - period for n in self.notifications)
+    def notify_once(self, type: str, payload: dict, period) -> bool:
+        if any(n["type"] == type and n["created_at"] > datetime.now(UTC) - period for n in self.notifications):
+            return False
+        self.create_notification(type, payload)
+        return True
 
     def llm_usage_since(self, since) -> list[dict]:
         return self.llm_usage

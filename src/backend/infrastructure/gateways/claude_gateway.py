@@ -43,13 +43,13 @@ class ClaudeGateway:
         response = self._create(model or self._model, [{"role": "user", "content": prompt}])
         return self._extract_json(self._text(response))
 
-    def call_with_tools(self, system_prompt: str, user_message: str,
+    def call_with_tools(self, system_prompt: str, messages: list[dict],
                         tool_declarations: list[dict],
                         model: str | None = None) -> tuple[str | None, list[dict], dict]:
-        """Single-turn call with tool use support."""
+        """First call of a turn: `messages` is the dialogue so far, ending with the user's message."""
         response = self._create(
-            model or self._model, [self.user_message(user_message)],
-            system=system_prompt, tools=self._tools(tool_declarations),
+            model or self._model, messages,
+            system=system_prompt, **self._tools_kwarg(tool_declarations),
         )
         return self._parse_tool_response(response)
 
@@ -82,6 +82,11 @@ class ClaudeGateway:
              "is_error": isinstance(r["result"], dict) and "error" in r["result"]}
             for use, r in zip(tool_uses, tool_results, strict=True)
         ]}
+
+    @classmethod
+    def _tools_kwarg(cls, declarations: list[dict]) -> dict:
+        """A chat without tools is a plain call: no empty tool list is sent."""
+        return {"tools": cls._tools(declarations)} if declarations else {}
 
     @staticmethod
     def _tools(declarations: list[dict]) -> list[dict]:

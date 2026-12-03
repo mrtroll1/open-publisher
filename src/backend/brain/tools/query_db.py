@@ -11,11 +11,17 @@ from backend.infrastructure.gateways.query_gateway import describe_schema, selec
 logger = logging.getLogger(__name__)
 
 MAX_ROWS = 100
+MAX_CELL = 500  # characters of one value when there are several rows
+MAX_CHARS = 20_000  # of the whole answer; one row may spend it all on its values
+MAX_FAILURES = 4  # the model reads the Postgres error and fixes the query, so it gets more tries than other tools
 
 _HOW_TO = (
     "В sql — один запрос SELECT или WITH для PostgreSQL, написанный тобой. Таблицы и колонки бери из знаний о базе "
-    "или из describe_schema, не угадывай. Ответ: {rows, row_count, truncated}. "
-    f"Строк не больше {MAX_ROWS}: truncated = true значит, что их больше — агрегируй в самом запросе или сузь условие. "
+    "или из describe_schema, не угадывай. Ответ: {rows, row_count, truncated, cells_truncated}. "
+    f"Строк не больше {MAX_ROWS}, ответ не длиннее {MAX_CHARS} символов: truncated = true значит, что строк больше — "
+    "агрегируй в самом запросе или сузь условие. "
+    f"cells_truncated = true — длинные значения обрезаны (до {MAX_CELL} символов, если строк несколько) и помечены "
+    "полной длиной: целый текст бери запросом одной строки и одной колонки, продолжение — substring(колонка from N). "
     "Ответ {error} — текст ошибки Postgres: исправь запрос и вызови ещё раз."
 )
 
@@ -53,8 +59,33 @@ def _run_sql(gateway, args: dict) -> dict:
         logger.warning("Query failed: %s | SQL: %s", e, args["sql"])
         return {"error": str(e)}
     # Dates, decimals and uuids become strings here, the same for the model and for run_logs.
-    return {"rows": json.loads(json.dumps(rows, ensure_ascii=False, default=str)),
-            "row_count": len(rows), "truncated": truncated}
+    rows, cells_truncated, dropped = _fit(json.loads(json.dumps(rows, ensure_ascii=False, default=str)))
+    return {"rows": rows, "row_count": len(rows), "truncated": truncated or dropped,
+            "cells_truncated": cells_truncated}
+
+
+def _clip(value, limit: int):
+    """A long string or json value cut to `limit` characters, saying how long it was."""
+    text = json.dumps(value, ensure_ascii=False) if isinstance(value, dict | list) else value
+    if not isinstance(text, str) or len(text) <= limit:
+        return value
+    return f"{text[:limit]}… [обрезано, всего {len(text)} символов]"
+
+
+def _fit(rows: list[dict]) -> tuple[list[dict], bool, bool]:
+    """Rows that fit the answer: (rows, some value was cut, rows were dropped from the end)."""
+    if not rows:
+        return [], False, False
+    limit = MAX_CELL if len(rows) > 1 else max(MAX_CELL, MAX_CHARS // len(rows[0]))
+    fitted, cells_truncated, size = [], False, 0
+    for row in rows:
+        clipped = {column: _clip(value, limit) for column, value in row.items()}
+        size += len(json.dumps(clipped, ensure_ascii=False))
+        if fitted and size > MAX_CHARS:
+            return fitted, cells_truncated, True
+        fitted.append(clipped)
+        cells_truncated = cells_truncated or clipped != row
+    return fitted, cells_truncated, False
 
 
 def _sql_tool(db_name: str, gateway) -> Tool:
@@ -74,6 +105,7 @@ def _sql_tool(db_name: str, gateway) -> Tool:
         examples=_DB_EXAMPLES.get(db_name, [f"вопрос к данным {db_name}"]),
         nl_routable=False,
         conversational=True,
+        max_failures=MAX_FAILURES,
     )
 
 

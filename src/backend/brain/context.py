@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
 
+from backend.brain.prompt_loader import now_line
 from backend.brain.tool import Tool
 from backend.config import REPUBLIC_SITE_URL
 from backend.infrastructure.repositories.postgres import DbGateway
 
 logger = logging.getLogger(__name__)
-
-_MOSCOW = timezone(timedelta(hours=3))  # reports count days and months in Moscow time; no DST there
 
 
 def _parse_meta(raw) -> dict:
@@ -87,8 +85,7 @@ _DM_ROLE_CONTEXT = {
 
 def build_system_prompt(env: dict, user_context: str, knowledge: str,  # noqa: PLR0913
                         conversation_history: str, goals_summary: str = "", capabilities: str = "") -> str:
-    now = datetime.now(_MOSCOW)
-    parts = [f"Текущая дата и время: {now.strftime('%Y-%m-%d %H:%M')} (Europe/Moscow)"]
+    parts = [now_line()]
     parts.extend(line.format(site=REPUBLIC_SITE_URL) for line in _BASE_INSTRUCTIONS)
     env_context = env.get("system_context", "")
     if not env_context:

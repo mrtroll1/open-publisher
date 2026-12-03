@@ -46,6 +46,7 @@ class Tool:
     nl_routable: bool = True
     conversational: bool = False
     nl_param: str = "input"
+    max_failures: int | None = None  # errors before the ReAct loop gives up; None — the loop's own limit
 
     def execute(self, args: dict, ctx: ToolContext) -> dict:
         return self.fn(args, ctx)

@@ -7,10 +7,11 @@ from pathlib import Path
 import pytest
 
 from backend.brain.context import build_system_prompt
+from backend.brain.prompt_loader import load_template
 from backend.brain.react import ReactLoop
 from backend.brain.tool import ToolContext
 from backend.brain.tools import make_query_db_tools
-from backend.brain.tools.query_db import MAX_ROWS
+from backend.brain.tools.query_db import MAX_CELL, MAX_CHARS, MAX_FAILURES, MAX_ROWS
 from backend.infrastructure.gateways.query_gateway import (
     LocalQueryGateway,
     QueryGateway,
@@ -76,7 +77,8 @@ def test_rows_come_back_as_json_values(fake_db):
 
     result = _sql(tools["redefine_db"], "select 1")
 
-    assert result == {"rows": [{"day": "2026-11-01", "sum": "1200.50", "n": 3}], "row_count": 1, "truncated": False}
+    assert result == {"rows": [{"day": "2026-11-01", "sum": "1200.50", "n": 3}], "row_count": 1,
+                      "truncated": False, "cells_truncated": False}
 
 
 def test_query_reaches_the_database_unchanged_inside_a_row_cap(fake_db):
@@ -105,6 +107,49 @@ def test_exactly_the_cap_is_not_truncated():
     rows, truncated = select_limited(FakeGateway([{"id": i} for i in range(3)]), "select id from posts", 3)
 
     assert len(rows) == 3 and truncated is False
+
+
+def test_long_values_are_cut_and_say_how_long_they_were(fake_db):
+    rows = [{"id": 1, "content_source": "я" * 3000, "roles": {"list": ["x" * 600]}}, {"id": 2, "content_source": "коротко", "roles": {}}]
+    tools, _ = _tools(fake_db, {"republic_db": FakeGateway(rows)})
+
+    result = _sql(tools["republic_db"], "select id, content_source, roles from posts")
+
+    first, second = result["rows"]
+    assert first["content_source"] == "я" * MAX_CELL + "… [обрезано, всего 3000 символов]"
+    assert first["roles"].startswith('{"list": ["xxx') and "обрезано" in first["roles"]
+    assert second == rows[1]
+    assert result["cells_truncated"] is True and result["truncated"] is False
+
+
+def test_one_row_keeps_a_whole_article(fake_db):
+    tools, _ = _tools(fake_db, {"republic_db": FakeGateway([{"content_source": "я" * 15_000}])})
+
+    result = _sql(tools["republic_db"], "select content_source from posts where id = 113878")
+
+    assert result["rows"] == [{"content_source": "я" * 15_000}]
+    assert result["cells_truncated"] is False
+
+
+def test_one_row_is_still_bounded(fake_db):
+    tools, _ = _tools(fake_db, {"republic_db": FakeGateway([{"a": "я" * 50_000, "b": "ю" * 50_000}])})
+
+    result = _sql(tools["republic_db"], "select a, b from posts where id = 1")
+
+    assert len(result["rows"][0]["a"]) < MAX_CHARS // 2 + 100
+    assert result["cells_truncated"] is True
+
+
+def test_answer_too_long_loses_rows_from_the_end_and_says_so(fake_db):
+    gateway = FakeGateway([{"id": i, "title": "я" * 400} for i in range(MAX_ROWS)])
+    tools, _ = _tools(fake_db, {"republic_db": gateway})
+
+    result = _sql(tools["republic_db"], "select id, title from posts limit 100")
+
+    assert 0 < result["row_count"] < MAX_ROWS
+    assert [row["id"] for row in result["rows"]] == list(range(result["row_count"]))
+    assert len(str(result["rows"])) <= MAX_CHARS + 1000
+    assert result["truncated"] is True and result["cells_truncated"] is False
 
 
 def test_postgres_error_is_returned_as_error(fake_db):
@@ -162,6 +207,31 @@ def test_model_sees_the_error_and_retries_with_a_fixed_query(fake_db, fake_llm):
     assert (text, exhausted) == ("Заголовок", False)
     assert seen[0][0]["result"] == {"error": 'column "titel" does not exist'}
     assert seen[1][0]["result"]["rows"] == [{"title": "Заголовок"}]
+
+
+def _failing_loop(fake_db, fake_llm, tool_name, errors):
+    tools, _ = _tools(fake_db, {name: FakeGateway(error=Exception("column does not exist")) for name in DBS})
+    args = {"sql": "select x", "purpose": "тест"} if tool_name != "describe_schema" else {"db": "republic_db"}
+    for _ in range(errors):
+        fake_llm.enqueue_tool_response(None, [{"name": tool_name, "args": args}])
+    fake_llm.enqueue_tool_response("ответ", None)
+    return ReactLoop(fake_llm, "", list(tools.values()), ADMIN).run("вопрос")
+
+
+def test_sql_tool_may_fail_three_times_and_still_answer(fake_db, fake_llm):
+    assert _failing_loop(fake_db, fake_llm, "redefine_db", MAX_FAILURES - 1) == ("ответ", False)
+
+
+def test_loop_gives_up_on_the_fourth_sql_error(fake_db, fake_llm):
+    text, exhausted = _failing_loop(fake_db, fake_llm, "redefine_db", MAX_FAILURES)
+
+    assert exhausted is True and text is None
+
+
+def test_other_tools_keep_the_loop_limit_of_two(fake_db, fake_llm):
+    text, exhausted = _failing_loop(fake_db, fake_llm, "describe_schema", 2)
+
+    assert exhausted is True and text is None
 
 
 # ── Schema introspection ─────────────────────────────────────────────
@@ -248,3 +318,4 @@ def test_system_prompt_time_is_moscow():
 
     assert first_line.endswith("(Europe/Moscow)")
     assert now.strftime("%Y-%m-%d %H:") in first_line or now.minute == 0
+    assert load_template("chat/classify-command.md").split("\n")[0].endswith("(Europe/Moscow)")

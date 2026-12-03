@@ -25,6 +25,11 @@
 --    about. A future table with secrets must REVOKE SELECT from agent_ro in its own migration:
 --    the default privileges below would otherwise open it.
 --
+-- 4. Large objects. A SELECT can call lo_from_bytea and the like, and creating a large object
+--    needs no right on any table: the role could fill the disk. EXECUTE on the functions that
+--    create one is taken from PUBLIC (in this database); the owner is a superuser and the bot
+--    does not use large objects. lo_import is closed by Postgres already, repeated for clarity.
+--
 -- Safe to run again, and with the role already there.
 
 DELETE FROM tool_permissions WHERE tool_name = 'agent_db' AND environment <> '*';
@@ -52,3 +57,11 @@ GRANT USAGE ON SCHEMA public TO agent_ro;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_ro;
 -- Tables the migrations create later, as the role that runs them (the owner).
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO agent_ro;
+
+REVOKE EXECUTE ON FUNCTION
+    pg_catalog.lo_create(oid),
+    pg_catalog.lo_creat(integer),
+    pg_catalog.lo_from_bytea(oid, bytea),
+    pg_catalog.lo_import(text),
+    pg_catalog.lo_import(text, oid)
+FROM PUBLIC;

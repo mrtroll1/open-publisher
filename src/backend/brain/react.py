@@ -86,6 +86,7 @@ def conversation_handler(
             auth.ctx.env, ctx.user_context, ctx.knowledge,
             goals_summary=ctx.goals_summary,
             capabilities=capabilities.for_prompt(auth.tools, commands) if commands else "",
+            agent_db=any(t.name == "agent_db" for t in auth.tools),
         )
         conv_tools = [t for t in auth.tools if t.conversational]
         ctx.log("input", {
